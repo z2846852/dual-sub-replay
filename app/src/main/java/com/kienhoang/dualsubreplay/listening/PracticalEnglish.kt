@@ -84,7 +84,7 @@ internal data class PracticalSnapshot(val content: PracticalContent, val raw: Li
     fun state(id: String, mode: String): PracticalProgress? = progress.firstOrNull { it.id == id && it.mode == mode }
     fun due(id: String, mode: String): Boolean = state(id,mode)?.memory?.dueAt?.let { it <= System.currentTimeMillis() } ?: true
     fun feedbackFor(note: JSONObject): SpeakingFeedback? = feedback.firstOrNull { it.matches(note) }
-    val dueWords: Int get() = content.words.count { word -> listOf("meaning","audio","active").any { due(word.id,it) } }
+    val dueWords: Int get() = content.words.count { word -> UnifiedVocabulary.modes(word).any { due(word.id,it) } }
 }
 internal fun practicalAudioChunks(text: String): List<String> {
     // Keep every character of the passage, and each TTS request below the web voice limit.

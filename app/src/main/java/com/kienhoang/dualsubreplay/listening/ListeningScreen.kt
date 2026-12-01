@@ -149,6 +149,21 @@ internal fun ListeningScreen(
     var overviewOpen by remember { mutableStateOf(startInOverview) }
     var overviewVocabOpen by remember { mutableStateOf(false) }
     var practicalModule by remember { mutableStateOf<String?>(null) }
+    var adaptiveTasks by remember { mutableStateOf<List<AdaptiveTask>?>(null) }
+    var adaptiveMinutes by remember { mutableIntStateOf(20) }
+    var adaptiveLoading by remember { mutableStateOf(false) }
+    fun startAdaptive(minutes:Int, focused:WeaknessItem?=null) {
+        if(adaptiveLoading) return
+        adaptiveMinutes=minutes
+        adaptiveLoading=true
+        scope.launch {
+            try {
+                adaptiveTasks=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    if(focused==null) store.adaptiveQueue(minutes) else AdaptivePlanner.weaknessTasks(focused)
+                }
+            } finally { adaptiveLoading=false }
+        }
+    }
     var weaknessInitialTab by remember { mutableStateOf("全部") }
     var weaknessFocusId by remember { mutableStateOf<String?>(null) }
     fun openWeakness(tab: String = "全部", focusId: String? = null) {
@@ -217,6 +232,8 @@ internal fun ListeningScreen(
                         }
                     },
                     onModule = { module -> practicalModule = module },
+                    onAdaptive = { startAdaptive(it) },
+                    adaptiveLoading = adaptiveLoading,
                     onPractice = { openPractice() },
                     onWeakness = { tab, focus -> openWeakness(tab, focus) },
                     onRetest = { delayedReviewOpen = true },
@@ -1061,6 +1078,21 @@ internal fun ListeningScreen(
             onDismiss = { rawEditor = null },
         )
     }
+    adaptiveTasks?.let { tasks ->
+        AdaptiveTrainingScreen(tasks,adaptiveMinutes,playback,
+            onPlay={ text ->
+                val chunks=practicalAudioChunks(text)
+                if(chunks.isNotEmpty()) ListeningPlayback.start(ctx,
+                    ListeningPack("practical-"+practicalDigest(text).take(16),"专项训练","A2",
+                        chunks.mapIndexed { i,chunk -> ListeningLine("line-"+i,"A",chunk,"") }),
+                    0,oneShot=chunks.size==1)
+            },
+            onTryLocal={ListeningPlayback.tryLocal(ctx)},
+            onStop={ListeningPlayback.stop(ctx)},
+            onReview=store::recordAdaptiveReview,
+            onSpeaking={adaptiveTasks=null;practicalModule="speaking"},
+            onClose={adaptiveTasks=null})
+    }
     val activeModule = practicalModule
     if (activeModule != null) {
         val snapshot = remember(state) { store.practicalSnapshot() }
@@ -1162,6 +1194,7 @@ internal fun ListeningScreen(
                 confirmButton = { TextButton(onClick = { weaknessOpen = false }) { Text("关闭") } })
         } else ListeningWeaknessDialog(
             library = readyLibrary,
+            onSpecialized = { item -> weaknessOpen=false;startAdaptive(5,item) },
             initialTab = weaknessInitialTab,
             initialFocusId = weaknessFocusId,
             materials = state.packs.filter { it.id in activePersonalIds },

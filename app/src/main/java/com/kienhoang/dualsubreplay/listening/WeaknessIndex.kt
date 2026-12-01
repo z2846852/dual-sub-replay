@@ -52,7 +52,7 @@ internal data class WeaknessItem(
     val prompt: String = "",
     val memory: Fsrs6.Memory? = null,
 ) {
-    val reviewable: Boolean get() = if (key.type == "expression") prompt.isNotBlank() else examples.isNotEmpty()
+    val reviewable: Boolean get() = !inputOnly && if (key.type == "expression") prompt.isNotBlank() else examples.isNotEmpty()
     val lastError: String get() = evidence.maxOfOrNull { it.date }.orEmpty()
     val due: Boolean get() = memory == null || memory.dueAt <= System.currentTimeMillis() ||
         evidence.any { WeaknessIndex.eventMillis(it.date) > memory.lastReview }
@@ -174,8 +174,7 @@ internal object WeaknessIndex {
                 }
             WeaknessItem(key, rows.sortedByDescending { it.date }, related,
                 note?.optString("note").orEmpty(), rows.isEmpty(), note?.optString("prompt_zh").orEmpty(), memory)
-        }.sortedWith(compareByDescending<WeaknessItem> { it.due }.thenByDescending { it.evidence.size }
-            .thenByDescending { it.lastError }.thenBy { it.key.id })
+        }.sortedWith(weaknessTrainingOrder)
         return WeaknessLibrary(items, active.filter { it.optString("type") == "raw_note" }
             .sortedByDescending { it.optString("created_at") }, missing)
     }

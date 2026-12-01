@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -88,25 +89,33 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
     var revealed by remember { mutableStateOf(false) }
     var played by remember { mutableStateOf(false) }
     val labels = listOf("meaning" to "看懂","audio" to "听懂","active" to "说出")
-    val due = s.content.words.filter { s.due(it.id,mode) }
+    val due = s.content.words.filter { mode in UnifiedVocabulary.modes(it) && s.due(it.id,mode) }
+    var queue by remember { mutableStateOf<List<PracticalWord>>(emptyList()) }
+    var queueIndex by remember { mutableIntStateOf(0) }
     fun choose(word: PracticalWord) { selected=word; revealed=false; played=false }
+    fun next() {
+        if(queue.isNotEmpty() && queueIndex+1<queue.size) {
+            queueIndex++;choose(queue[queueIndex])
+        } else { queue=emptyList(); selected=null }
+    }
     val word = selected
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Text("词组按看懂、听懂、主动说出分别复习。只需自评，不要求拼写。")
+            Text("收藏词、教材词组、听力错词、口语审核统一展示；词义未整理的词只进行声音辨认，不猜含义。")
             TextButton(onClick=onExistingWords) { Text("原有收藏词 · 听辨复习") }
             Row(horizontalArrangement=Arrangement.spacedBy(5.dp)) {
                 labels.forEach { (id,label) ->
-                    FilterChip(selected=mode==id,onClick={mode=id; selected=null},label={Text(label)})
+                    FilterChip(selected=mode==id,onClick={mode=id; selected=null;queue=emptyList()},label={Text(label)})
                 }
             }
-            Button(enabled=due.isNotEmpty(),onClick={due.firstOrNull()?.let(::choose)},modifier=Modifier.fillMaxWidth()) {
+            Button(enabled=due.isNotEmpty(),onClick={queue=due;queueIndex=0;due.firstOrNull()?.let(::choose)},modifier=Modifier.fillMaxWidth()) {
                 Text("开始到期复习 " + due.size + " 项")
             }
         }
         if(word!=null) item {
             Card {
                 Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    if(queue.isNotEmpty()) Text("本轮 "+(queueIndex+1)+"/"+queue.size,style=MaterialTheme.typography.labelSmall)
                     when(mode) {
                         "meaning" -> Text(word.phrase,style=MaterialTheme.typography.headlineSmall)
                         "audio" -> {
@@ -122,11 +131,11 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
                         Text(word.translation,style=MaterialTheme.typography.bodySmall)
                         TextButton(onClick={onPlay(word.example)}) { Text("播放例句") }
                         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick={onReview(word.id,mode,false); selected=null}) { Text("没掌握") }
-                            Button(onClick={onReview(word.id,mode,true); selected=null}) { Text("掌握（自评）") }
+                            OutlinedButton(onClick={onReview(word.id,mode,false); next()}) { Text("没掌握") }
+                            Button(onClick={onReview(word.id,mode,true); next()}) { Text("掌握（自评）") }
                         }
                     } else Button(enabled=mode!="audio" || (played && !playback.playing && playback.error==null),onClick={revealed=true}) { Text("显示答案") }
-                    TextButton(onClick={selected=null}) { Text("跳过，不计成绩") }
+                    TextButton(onClick={next()}) { Text("跳过，不计成绩") }
                 }
             }
         }
@@ -138,12 +147,12 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
         }
         items(s.content.words.filter { query.isBlank() || (it.phrase+" "+it.meaning+" "+it.category+" "+it.scene).contains(query,true) },
             key={it.id}) { entry ->
-            Column(Modifier.fillMaxWidth().clickable { choose(entry) }.padding(vertical=6.dp)) {
+            Column(Modifier.fillMaxWidth().clickable { queue=emptyList();if(mode !in UnifiedVocabulary.modes(entry)) mode="audio";choose(entry) }.padding(vertical=6.dp)) {
                 Text(entry.phrase,style=MaterialTheme.typography.titleMedium)
                 Text(entry.category+" · "+entry.scene+" · "+labels.joinToString(" / ") { (id,label) ->
-                    label + if(s.state(entry.id,id)==null) "未练" else if(s.due(entry.id,id)) "到期" else "已安排"
+                    label + if(id !in UnifiedVocabulary.modes(entry)) "待整理" else if(s.state(entry.id,id)==null) "未练" else if(s.due(entry.id,id)) "到期" else "已安排"
                 },style=MaterialTheme.typography.labelSmall)
-                Text(entry.meaning,style=MaterialTheme.typography.bodySmall)
+                Text(entry.meaning.ifBlank { "词义待整理 · "+entry.example },style=MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider()
         }

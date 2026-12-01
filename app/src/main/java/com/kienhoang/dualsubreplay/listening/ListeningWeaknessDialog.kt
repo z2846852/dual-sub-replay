@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ListeningWeaknessDialog(
     library: WeaknessLibrary,
+    onSpecialized: (WeaknessItem) -> Unit,
     initialTab: String = "全部",
     initialFocusId: String? = null,
     materials: List<ListeningPack>,
@@ -116,6 +117,7 @@ internal fun ListeningWeaknessDialog(
                         Text(if (detail.due) "待复习" else "已安排下次复习")
                         val causes = detail.evidence.flatMap { it.causes }.toSet()
                         if(causes.isNotEmpty()) Text("自评原因："+RecallCauses.display(causes),style=MaterialTheme.typography.bodySmall)
+                        if(detail.inputOnly) Text("仅输入/拼写问题，保留历史，不进入自动专项队列。")
                         if (detail.note.isNotBlank()) Text(detail.note)
                         if (detail.key.type in setOf("replace","missing","extra","sentence"))
                             Text("文本差异不等同于听辨或发音原因。", style = MaterialTheme.typography.bodySmall)
@@ -135,8 +137,8 @@ internal fun ListeningWeaknessDialog(
                     }
                 }
             },
-            confirmButton = { Button(enabled = detail.reviewable,
-                onClick = { begin(detail) }) { Text("独立复习") } },
+            confirmButton = { Button(enabled = !detail.inputOnly && AdaptivePlanner.weaknessTasks(detail).isNotEmpty(),
+                onClick = { onSpecialized(detail) }) { Text("按错因专项训练") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("返回") } })
         return
     }
@@ -194,7 +196,7 @@ internal fun ListeningWeaknessDialog(
                                     Text(item.key.expected.ifBlank { "（无）" } + " → " + item.key.observed.ifBlank { "（漏听）" },
                                         style = MaterialTheme.typography.titleSmall)
                                     Text(item.key.label + " · " + (if (item.suggested) "待验证" else item.evidence.size.toString() + " 条证据") +
-                                        " · " + if (item.due) "到期" else "已安排", style = MaterialTheme.typography.labelSmall)
+                                        " · " + if(item.inputOnly) "仅输入问题" else if (item.due) "到期" else "已安排", style = MaterialTheme.typography.labelSmall)
                                 }
                                 HorizontalDivider()
                             }

@@ -58,6 +58,8 @@ internal fun EnglishOverviewScreen(
     onClose: () -> Unit,
     onRefresh: () -> Unit,
     onModule: (String) -> Unit,
+    onAdaptive: (Int) -> Unit,
+    adaptiveLoading: Boolean,
     onPractice: () -> Unit,
     onWeakness: (String, String?) -> Unit,
     onRetest: () -> Unit,
@@ -70,6 +72,7 @@ internal fun EnglishOverviewScreen(
     var goal by remember { mutableStateOf(prefs.getInt("daily_sentence_goal", 10).coerceIn(5, 50)) }
     var data by remember { mutableStateOf<EnglishOverviewData?>(null) }
     var period by remember { mutableStateOf(7) }
+    var minutes by remember { mutableStateOf(prefs.getInt("adaptive_minutes",20).coerceIn(5,60)) }
     LaunchedEffect(state) {
         data = withContext(Dispatchers.Default) { store.overview() }
     }
@@ -103,6 +106,15 @@ internal fun EnglishOverviewScreen(
             }
             item {
                 OverviewCard("今日训练 · " + report.today) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text("连续训练 · 预计 "+minutes+" 分钟",modifier=Modifier.weight(1f))
+                        TextButton(enabled=minutes>5,onClick={minutes-=5;prefs.edit().putInt("adaptive_minutes",minutes).apply()}) { Text("−") }
+                        TextButton(enabled=minutes<60,onClick={minutes+=5;prefs.edit().putInt("adaptive_minutes",minutes).apply()}) { Text("+") }
+                    }
+                    Button(enabled=!adaptiveLoading,onClick={onAdaptive(minutes)},modifier=Modifier.fillMaxWidth().testTag("start_adaptive")) {
+                        Text(if(adaptiveLoading) "正在整理题目…" else "开始今日连续训练")
+                    }
+                    Text("优先到期词汇和有实际证据的弱点，随时跳过；最后可自由口语。",style=MaterialTheme.typography.labelSmall)
                     val today = report.days.last()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("句子目标", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
@@ -180,6 +192,17 @@ internal fun EnglishOverviewScreen(
                     MetricRow("练习句日数" to days.sumOf { it.practicedIds.size }.toString(),
                         "独立正确率" to (if (checks == 0) "暂无" else (correct * 100 / checks).toString() + "%"),
                         "独立样本" to checks.toString())
+                    val causes=when(period) { 14->report.cause14;30->report.cause30;else->report.cause7 }
+                    Text("错因分布 · "+causes.attempts+" 次未通过",style=MaterialTheme.typography.titleSmall)
+                    RecallCauses.labels.forEach { (key,label) ->
+                        val n=causes.counts[key] ?: 0
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                            Text(label,modifier=Modifier.weight(1f),style=MaterialTheme.typography.labelSmall)
+                            LinearProgressIndicator(progress={n.toFloat()/causes.attempts.coerceAtLeast(1)},modifier=Modifier.weight(1f))
+                            Text(n.toString(),style=MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Text("未标注 "+causes.unmarked+" 次；多选原因可能重叠，不推断未知原因。",style=MaterialTheme.typography.labelSmall)
                     Text("练习句数 / 日（同日同句去重）", style = MaterialTheme.typography.labelMedium)
                     TrendBars(days.map { it.practicedIds.size }, days.map { it.date }, fixedMax = null)
                     Text("首次无提示正确率 / 日（空白 = 无样本）", style = MaterialTheme.typography.labelMedium)

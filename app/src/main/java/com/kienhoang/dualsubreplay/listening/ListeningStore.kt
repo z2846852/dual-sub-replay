@@ -329,7 +329,10 @@ internal class ListeningStore(
             doneRetests = doneRetests,
             dueVocabulary = reviewCandidates().size,
             savedVocabulary = snap.saved,
-            topWeaknesses = library.items.filter { !it.suggested }.sortedByDescending { it.evidence.size }.take(5),
+            topWeaknesses = library.items.filter { !it.suggested && !it.inputOnly }.sortedWith(weaknessTrainingOrder).take(5),
+            cause7 = causeDistribution(events,7),
+            cause14 = causeDistribution(events,14),
+            cause30 = causeDistribution(events,30),
             materials = active.map { pack ->
                 OverviewMaterial(pack, pack.lines.count { recallProgress(pack, it).passed })
             },
@@ -350,7 +353,9 @@ internal class ListeningStore(
             .groupBy { it.optString("skill") }.mapValues { (_, rows) ->
                 rows.map { it.optString("item_id") + "/" + it.optString("mode") }.distinct().size
             }
-        return PracticalSnapshot(catalog,raw,reports,PracticalStats.progress(events),counts,
+        val library = WeaknessIndex.build(events,snapshot().packs,root.optJSONArray("ai_weaknesses") ?: JSONArray())
+        val unified = catalog.copy(words=UnifiedVocabulary.build(catalog.words,events,reports,library))
+        return PracticalSnapshot(unified,raw,reports,PracticalStats.progress(events),counts,
             todays.count { it.optString("type") == "raw_note" }, PracticalStats.daily(events,LocalDate.parse(today)))
     }
 
@@ -387,6 +392,29 @@ internal class ListeningStore(
             .put("skill",skill).put("item_id",id).put("mode",mode)
             .put("grade",if (passed) 3 else 1).put("passed",passed)
             .put("self_assessed",mode in setOf("meaning","audio","active")))
+        changedRecall()
+    }
+
+    @Synchronized fun adaptiveQueue(minutes:Int):List<AdaptiveTask> =
+        AdaptivePlanner.queue(practicalSnapshot(),weaknessLibrary(),minutes)
+
+    @Synchronized fun recordAdaptiveReview(task:AdaptiveTask,passed:Boolean) {
+        if(task.mode in setOf("meaning","audio","active","reading","meaning_listening")) {
+            recordPracticalReview(task.id,task.mode,passed)
+            return
+        }
+        require(task.id.matches(Regex("[A-Za-z0-9_-]{1,100}")))
+        val skill=when(task.mode) {
+            "meaning_context" -> "vocabulary"
+            "pronounce","retrieve" -> "speaking"
+            else -> "listening"
+        }
+        val events=root.optJSONArray("events") ?: JSONArray().also { root.put("events",it) }
+        events.put(event("practical_review","","practical-"+skill,task.id)
+            .put("skill",skill).put("item_id",task.id).put("mode",task.mode)
+            .put("knowledge_id",task.sourceId).put("example_key",task.exampleKey)
+            .put("reference",task.expected).put("grade",if(passed) 3 else 1)
+            .put("passed",passed).put("self_assessed",task.selfAssessed))
         changedRecall()
     }
 
@@ -598,7 +626,7 @@ internal class ListeningStore(
         for (raw in remote.take(15_000)) {
             val id = raw.optString("id")
             if (id.isBlank() || id in ids ||
-                raw.optString("type") !in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "recall_retention", "practical_review", "recall_diagnosis")
+                raw.optString("type") !in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "recall_retention", "practical_review", "recall_diagnosis", "saved")
             ) continue
             list.put(
                 JSONObject(raw.toString())

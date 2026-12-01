@@ -444,7 +444,7 @@ internal class ListeningGitHub(
                                 for (line in raw.lineSequence().filter { it.isNotBlank() }) {
                                     val item = runCatching { JSONObject(line) }.getOrNull() ?: continue
                                     if (
-                                        item.optString("type") in setOf("recall_checked", "recall_insight", "knowledge_review", "recall_retention", "practical_review", "recall_diagnosis") &&
+                                        item.optString("type") in setOf("recall_checked", "recall_insight", "knowledge_review", "recall_retention", "practical_review", "recall_diagnosis", "saved") &&
                                         item.optString("device_id") == device &&
                                         item.optString("id").isNotBlank() &&
                                         attempts.size < 15_000
