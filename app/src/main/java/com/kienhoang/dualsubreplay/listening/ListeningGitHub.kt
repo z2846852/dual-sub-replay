@@ -146,7 +146,8 @@ internal class ListeningGitHub(
                     _status.value = "词汇记忆已备份，正在下载对话…"
                     val packs = pullPacks(token)
                     val sitcomEpisodes = pullSeriesEpisodes(token)
-                    store.putPacks(packs)
+                    val findings = pullWeaknessFindings(token)
+                    store.putManifestPacks(packs, findings)
                     store.putSeriesEpisodes(sitcomEpisodes)
                     // Sync completion immediately queues cached natural audio for every distinct sentence.
                     // The cache worker is resumable and rate-limited; GitHub sync returns without waiting.
@@ -184,7 +185,8 @@ internal class ListeningGitHub(
                     val packs = pullPacks(token)
                     require(packs.isNotEmpty()) { "云端课程清单为空，保留原有本地内容" }
                     val sitcomEpisodes = pullSeriesEpisodes(token)
-                    store.putPacks(packs)
+                    val findings = pullWeaknessFindings(token)
+                    store.putManifestPacks(packs, findings)
                     store.putSeriesEpisodes(sitcomEpisodes)
                     ListeningVoicePrefetch.schedule(application, packs)
                     val newlyAdded = packs.count { it.id !in existingIds }
@@ -432,7 +434,7 @@ internal class ListeningGitHub(
                                 for (line in raw.lineSequence().filter { it.isNotBlank() }) {
                                     val item = runCatching { JSONObject(line) }.getOrNull() ?: continue
                                     if (
-                                        item.optString("type") in setOf("recall_checked", "recall_insight") &&
+                                        item.optString("type") in setOf("recall_checked", "recall_insight", "knowledge_review", "recall_retention") &&
                                         item.optString("device_id") == device &&
                                         item.optString("id").isNotBlank() &&
                                         attempts.size < 15_000
@@ -751,12 +753,27 @@ internal class ListeningGitHub(
             }
         }
 
+    private fun pullWeaknessFindings(token: String): JSONArray {
+        val raw = getFile(token, "analysis/weaknesses.json")?.first ?: return JSONArray()
+        val data = JSONObject(raw)
+        require(data.optInt("schema_version") == 1) { "不支持弱点分析格式" }
+        val items = data.getJSONArray("items")
+        require(items.length() <= 2000) { "弱点分析条数超过上限" }
+        for (i in 0 until items.length()) {
+            val item = items.getJSONObject(i)
+            require(item.optString("type") in setOf("replace","missing","extra","expression","weak_read","linking","spelling"))
+            require(item.optString("expected").length <= 1000 && item.optString("observed").length <= 1000)
+            require(item.optString("note").length <= 2000 && item.optString("prompt_zh").length <= 1000)
+        }
+        return items
+    }
+
     private fun pullPacks(token: String): List<ListeningPack> {
-        val manifestText = getFile(token, "content/manifest.json")?.first ?: return emptyList()
+        val manifestText = getFile(token, "content/manifest.json")?.first ?: error("缺少课程清单")
         val manifest = JSONObject(manifestText)
         check(manifest.optInt("schema_version") == 1) { "不支持此对话包清单版本" }
         val items = manifest.getJSONArray("packs")
-        require(items.length() <= 100) { "对话包数量超过上限" }
+        require(items.length() in 1..100) { "课程清单为空或超过上限" }
         return (0 until items.length()).map { index ->
             val p = items.getJSONObject(index)
             val path = p.getString("path")

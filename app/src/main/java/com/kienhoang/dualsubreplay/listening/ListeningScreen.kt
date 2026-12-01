@@ -104,7 +104,9 @@ internal fun ListeningScreen(
     var sitcomMode by remember { mutableStateOf(false) }
     var sitcomSeason by remember { mutableStateOf(1) }
     val packSort = store.recallSort()
+    val activePersonalIds = store.activePersonalMaterials().map { it.id }.toSet()
     val orderedPacks = sortListeningPacks(state.packs, packSort, store.recallRecentUsage())
+        .filter { it.kind !in PERSONAL_MATERIAL_KINDS || it.id in activePersonalIds }
         .filter { candidate ->
             if (!sitcomMode) candidate.kind != SITCOM_PACK_KIND else
                 candidate.kind == SITCOM_PACK_KIND &&
@@ -140,6 +142,7 @@ internal fun ListeningScreen(
     var answerVisible by remember { mutableStateOf(false) }
     var rawEditor by remember { mutableStateOf<ListeningReflectionRequest?>(null) }
     var delayedReviewOpen by remember { mutableStateOf(false) }
+    var weaknessOpen by remember { mutableStateOf(false) }
 
     // Opening via the top shortcut starts the saved sentence directly. The side-menu item
     // retains its current continuous-listening entry point. Never auto-restart after paging.
@@ -512,6 +515,11 @@ internal fun ListeningScreen(
                                     (cacheProgress.warning?.let { " · ❗$it" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall,
                             )
+                        }
+                    }
+                    item {
+                        Button(onClick = { weaknessOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("个人英语弱点库 · 错题集 / 专项复习")
                         }
                     }
                     item {
@@ -987,6 +995,37 @@ internal fun ListeningScreen(
                 rawEditor = null
             },
             onDismiss = { rawEditor = null },
+        )
+    }
+    if (weaknessOpen) {
+        val library = remember(state.recallRevision, state.packs) { store.weaknessLibrary() }
+        ListeningWeaknessDialog(
+            library = library,
+            materials = store.activePersonalMaterials(),
+            busy = busy,
+            onRefresh = {
+                if (connected && !busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            message = github.refreshContentNow()
+                            message += "；" + github.refreshCloudReviewHistory()
+                        } finally { busy = false }
+                    }
+                } else if (!connected) message = "请先连接 English GitHub"
+            },
+            onPlay = { example -> ListeningPlayback.start(ctx, example.pack, example.index, oneShot = true) },
+            onReview = store::recordWeaknessReview,
+            onOpenMaterial = { target ->
+                weaknessOpen = false
+                sitcomMode = false
+                currentId = target.id
+                recallMode = true
+                recallIndex = store.recallPosition(target)
+                store.markPackUsed(target)
+                ListeningPlayback.start(ctx, target, recallIndex, oneShot = true)
+            },
+            onClose = { weaknessOpen = false },
         )
     }
     if (delayedReviewOpen) {

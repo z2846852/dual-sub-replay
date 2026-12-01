@@ -287,6 +287,42 @@ internal class ListeningStore(
             .map(::remoteEvent)
     }
 
+    @Synchronized fun weaknessLibrary(): WeaknessLibrary {
+        val list = root.optJSONArray("events") ?: JSONArray()
+        return WeaknessIndex.build((0 until list.length()).map { list.getJSONObject(it) },
+            snapshot().packs, root.optJSONArray("ai_weaknesses") ?: JSONArray())
+    }
+
+    @Synchronized fun activePersonalMaterials(): List<ListeningPack> {
+        val active = root.optJSONArray("personal_active_ids")
+        val ids = active?.let { (0 until it.length()).map { i -> it.getString(i) }.toSet() }
+        return snapshot().packs.filter { it.kind in PERSONAL_MATERIAL_KINDS && (ids == null || it.id in ids) }
+    }
+
+    @Synchronized fun putManifestPacks(packs: List<ListeningPack>, findings: JSONArray) {
+        require(packs.isNotEmpty() && packs.map { it.id }.distinct().size == packs.size)
+        root.put("personal_active_ids", JSONArray(packs.filter { it.kind in PERSONAL_MATERIAL_KINDS }.map { it.id }))
+        root.put("ai_weaknesses", findings)
+        putPacks(packs)
+    }
+
+    @Synchronized fun recordWeaknessReview(item: WeaknessItem, example: WeaknessExample?, grade: Int, answer: String, passed: Boolean) {
+        require(grade in 1..4)
+        val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
+        events.put(event("knowledge_review", "", example?.pack?.id.orEmpty(), example?.line?.id.orEmpty())
+            .put("knowledge_id", item.key.id)
+            .put("knowledge_type", item.key.type)
+            .put("expected", item.key.expected)
+            .put("observed", item.key.observed)
+            .put("reference", example?.line?.en ?: item.key.expected)
+            .put("checked_input", answer.take(1000))
+            .put("grade", grade)
+            .put("passed", passed)
+            .put("mode", if (example == null) "expression_reference" else "listening_reference")
+            .put("fsrs_version", Fsrs6.VERSION))
+        changedRecall()
+    }
+
     /** All on-device attempts, including already uploaded or remotely restored history. */
     @Synchronized fun reviewableEvents(): List<JSONObject> {
         val list = root.optJSONArray("events") ?: return emptyList()
@@ -410,7 +446,7 @@ internal class ListeningStore(
         for (raw in remote.take(15_000)) {
             val id = raw.optString("id")
             if (id.isBlank() || id in ids ||
-                raw.optString("type") !in setOf("recall_checked", "recall_insight", "raw_note")
+                raw.optString("type") !in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "recall_retention")
             ) continue
             list.put(
                 JSONObject(raw.toString())
@@ -1007,7 +1043,8 @@ internal class ListeningStore(
                 .put("differences", result.differences)
                 .put("wrong_words", JSONArray(after.wrongWords))
                 .put("initial_input", after.firstAnswer.take(240))
-                .put("checked_input", answer.take(240))
+                .put("reference", line.en)
+                .put("checked_input", answer.take(1000))
         val previous = (events.length() - 1 downTo 0).asSequence()
             .map { events.getJSONObject(it) }
             .firstOrNull {

@@ -77,6 +77,14 @@
 
 **验证边界：**上述内容是当前 `main` 中有实现的行为，不保证所有输入法、网络和手机机型已完成真机测试；当前最新可安装版本及构建状态请以 [Releases](https://github.com/z2846852/dual-sub-replay/releases/latest) 和 [Actions](https://github.com/z2846852/dual-sub-replay/actions/workflows/personal-fast-apk.yml) 为准，避免把 README 的描述当作现场构建结果。
 
+## 个人英语弱点库与 AI 专项教材
+
+在离线英语听力页打开「个人英语弱点库」。本地用现有文本对齐算法归纳错词、漏词、多词、复杂错句；跨句合并同一差异，排除已标笔误/转写修正，快速重复只计一条证据。历史缺少原句时不猜测。Raw 独立展示，AI 的表达纠正与弱读、连读候选通过 English 的 `analysis/weaknesses.json` 导入，不自动当作真实错误。
+
+知识点关联缓存语料，独立复习结果写 `knowledge_review` 学习事件，使用现有 FSRS 调度；仍走审核上传，不自动传。已存在的普通课程与剧集、原始记录和掌握历史保留。专项教材继续使用 `content/manifest.json` 及 `content/drills/`，kind 支持 errorbook / prediction / expression_drill / pronunciation_drill / personal_story / personal_drill。成功下载后更新专项教材可见清单，撤下的包隐藏但保留历史引用；修改题目必须使用新句 ID。AI 内容发布协议见 English 仓库 docs/replay-knowledge-protocol.md。
+
+第一版复用本地 AtomicFile JSON 存储，未引入 Room；没有声学弱读评分或开放表达语义评分。不同语境练习不保证用户从未看过，不能据此直接宣称掌握。
+
 ## 功能概览
 
 | 功能模块 | 主要用途 | 当前状态 |
