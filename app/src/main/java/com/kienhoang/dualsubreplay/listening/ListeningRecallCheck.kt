@@ -109,6 +109,9 @@ internal object ListeningRecallCheck {
             }.flatMap(::expand)
             .toList()
 
+    /** Same canonical tokens as grading, including contractions and number spelling. */
+    fun answerKey(text: String): String = words(text).joinToString(" ") { it.key }
+
     fun compare(
         expected: String,
         actual: String,

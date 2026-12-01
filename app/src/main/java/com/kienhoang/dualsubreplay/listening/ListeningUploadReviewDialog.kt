@@ -59,6 +59,7 @@ internal fun ListeningUploadReviewDialog(
     var filter by remember(focusedLineKey) { mutableStateOf("all") }
     var expanded by remember(focusedLineKey) { mutableStateOf<String?>(focusedLineKey) }
     var confirmDelete by remember { mutableStateOf<JSONObject?>(null) }
+    var expandedRepeats by remember(focusedLineKey) { mutableStateOf(setOf<String>()) }
     val visible = records.filter { event ->
         val key = event.optString("dialogue_id") + "/" + event.optString("line_id")
         val matchesLine = focusedLineKey == null || focusedLineKey == key
@@ -120,7 +121,7 @@ internal fun ListeningUploadReviewDialog(
                     }
                 }
                 Text(
-                    "点击句子展开尝试；★ 收藏具体错词，笔误可标记或删除。" +
+                    "相同错句自动合并显示，展开可查看每次记录；★ 收藏具体错词，笔误可标记或删除。" +
                         " 删除立即更新本地，并尝试更新 GitHub 当前文件。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -148,15 +149,50 @@ internal fun ListeningUploadReviewDialog(
                                     style = MaterialTheme.typography.labelSmall)
                             }
                             if (open) {
-                                group.records.forEach { item ->
-                                    ReviewAttemptRow(
-                                        event = item,
-                                        bookmarked = bookmarked,
-                                        busy = busy,
-                                        onBookmark = onBookmark,
-                                        onTypo = onTypo,
-                                        onDelete = { confirmDelete = item },
-                                    )
+                                val repeated = group.records.groupBy { item ->
+                                    val answer = ListeningRecallCheck.answerKey(item.optString("checked_input"))
+                                    if (item.optString("type") == "recall_checked" &&
+                                        !item.optBoolean("passed") && answer.isNotEmpty()
+                                    ) "error:" + answer else "id:" + item.optString("id")
+                                }
+                                repeated.forEach { (errorKey, attempts) ->
+                                    val repeatKey = group.key + "/" + errorKey
+                                    val repeatOpen = repeatKey in expandedRepeats
+                                    if (attempts.size > 1) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().clickable {
+                                                expandedRepeats = if (repeatOpen) expandedRepeats - repeatKey
+                                                    else expandedRepeats + repeatKey
+                                            }.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(if (repeatOpen) "⌄" else "›")
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("相同错句 × " + attempts.size,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    style = MaterialTheme.typography.labelMedium)
+                                                Text(attempts.first().optString("checked_input"),
+                                                    style = MaterialTheme.typography.bodySmall)
+                                                Text("已传 " + attempts.count { it.optBoolean("synced") } +
+                                                    " · 本地 " + attempts.count { !it.optBoolean("synced") },
+                                                    style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        if (!repeatOpen) HorizontalDivider()
+                                    }
+                                    if (attempts.size == 1 || repeatOpen) {
+                                        attempts.forEach { item ->
+                                            ReviewAttemptRow(
+                                                event = item,
+                                                bookmarked = bookmarked,
+                                                busy = busy,
+                                                onBookmark = onBookmark,
+                                                onTypo = onTypo,
+                                                onDelete = { confirmDelete = item },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             HorizontalDivider()

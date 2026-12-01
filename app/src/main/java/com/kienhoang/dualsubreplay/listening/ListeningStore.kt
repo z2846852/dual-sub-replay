@@ -124,6 +124,58 @@ internal class ListeningStore(
                 persist()
             }
         }
+        compactPendingRecallDuplicates()
+    }
+
+    /**
+     * Remove only unuploaded, unannotated rapid duplicates from older app versions.
+     * Synced history and manually selected evidence remain untouched.
+     */
+    private fun compactPendingRecallDuplicates() {
+        val entries = root.optJSONArray("events") ?: return
+        val all = (0 until entries.length()).map { entries.getJSONObject(it) }
+        val linkedIds = all.filter { it.optString("type") == "recall_insight" }
+            .map { it.optString("source_event_id") }.toSet()
+        val previous = HashMap<List<String>, JSONObject>()
+        val removed = HashSet<String>()
+        val affected = HashSet<Pair<String, String>>()
+        for (item in all) {
+            if (item.optString("type") != "recall_checked" || item.optBoolean("deleted")) continue
+            val key = listOf(item.optString("device_id"), item.optString("dialogue_id"), item.optString("line_id"))
+            val prior = previous.put(key, item)
+            if (!item.optBoolean("synced") && item.optString("id") !in linkedIds &&
+                prior != null && sameRapidFailure(prior, item)
+            ) {
+                removed.add(item.optString("id"))
+                affected.add(item.optString("dialogue_id") to item.optString("line_id"))
+            }
+        }
+        if (removed.isEmpty()) return
+        root.put("events", JSONArray().apply {
+            all.filter { it.optString("id") !in removed }.forEach { put(it) }
+        })
+        affected.forEach { (packId, lineId) -> rebuildRecallAfterDeletion(packId, lineId) }
+        changedRecall()
+    }
+
+    private fun sameRapidFailure(previous: JSONObject, current: JSONObject): Boolean {
+        if (previous.optBoolean("deleted") || current.optBoolean("deleted") ||
+            previous.optString("type") != "recall_checked" || current.optString("type") != "recall_checked" ||
+            previous.optBoolean("passed") || current.optBoolean("passed") ||
+            previous.optBoolean("soft_passed") != current.optBoolean("soft_passed") ||
+            previous.optString("review_label").isNotBlank() || current.optString("review_label").isNotBlank() ||
+            previous.optBoolean("upload_excluded") || current.optBoolean("upload_excluded") ||
+            previous.optString("device_id") != current.optString("device_id") ||
+            previous.optString("dialogue_id") != current.optString("dialogue_id") ||
+            previous.optString("line_id") != current.optString("line_id") ||
+            previous.optInt("hint_level") != current.optInt("hint_level") ||
+            previous.optBoolean("recognition_correction") != current.optBoolean("recognition_correction") ||
+            previous.optInt("differences") != current.optInt("differences")
+        ) return false
+        val answer = ListeningRecallCheck.answerKey(current.optString("checked_input"))
+        return answer.isNotEmpty() &&
+            answer == ListeningRecallCheck.answerKey(previous.optString("checked_input")) &&
+            ListeningSyncPolicy.rapidRepeat(previous.optString("created_at"), current.optString("created_at"))
     }
 
     private fun readSeriesCache(): LinkedHashMap<String, ListeningPack> {
@@ -943,11 +995,8 @@ internal class ListeningStore(
         val before = recallProgress(pack, line)
         val result = ListeningRecallCheck.compare(line.en, answer, pack.kind == SITCOM_PACK_KIND)
         val after = before.check(answer.take(1000), result, recognitionCorrection)
-        putRecall(pack, line, after)
-        if (after.passed && !before.passed) initializeRetestIfNeeded(pack, line)
         val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
-        events.put(
-            event("recall_checked", "", pack.id, line.id)
+        val candidate = event("recall_checked", "", pack.id, line.id)
                 .put("passed", after.passed)
                 .put("soft_passed", after.softPassed)
                 .put("optional_omissions", JSONArray(result.optionalOmissions))
@@ -958,8 +1007,19 @@ internal class ListeningStore(
                 .put("differences", result.differences)
                 .put("wrong_words", JSONArray(after.wrongWords))
                 .put("initial_input", after.firstAnswer.take(240))
-                .put("checked_input", answer.take(240)),
-        )
+                .put("checked_input", answer.take(240))
+        val previous = (events.length() - 1 downTo 0).asSequence()
+            .map { events.getJSONObject(it) }
+            .firstOrNull {
+                it.optString("type") == "recall_checked" && !it.optBoolean("deleted") &&
+                    it.optString("device_id") == candidate.optString("device_id") &&
+                    it.optString("dialogue_id") == pack.id && it.optString("line_id") == line.id
+            }
+        // Do not increment progress or allocate an upload event for another click on the same wrong answer.
+        if (before.attempts > 0 && previous != null && sameRapidFailure(previous, candidate)) return
+        putRecall(pack, line, after)
+        if (after.passed && !before.passed) initializeRetestIfNeeded(pack, line)
+        events.put(candidate)
         changedRecall()
     }
 

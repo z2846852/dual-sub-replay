@@ -4,6 +4,16 @@ package com.kienhoang.dualsubreplay.listening
 internal object ListeningSyncPolicy {
     fun mayUpload(synced: Boolean): Boolean = !synced
 
+    /** A rapid repeat of an unchanged answer is not a new independent attempt. */
+    fun rapidRepeat(previous: String, current: String): Boolean =
+        runCatching {
+            val elapsed = java.time.Duration.between(
+                java.time.OffsetDateTime.parse(previous),
+                java.time.OffsetDateTime.parse(current),
+            )
+            !elapsed.isNegative && elapsed <= java.time.Duration.ofSeconds(30)
+        }.getOrDefault(false)
+
     fun approved(id: String, approvedIds: Set<String>): Boolean = id in approvedIds
 
     fun remoteCollection(type: String): String =

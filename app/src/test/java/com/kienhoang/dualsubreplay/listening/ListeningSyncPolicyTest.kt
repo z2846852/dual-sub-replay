@@ -49,4 +49,22 @@ class ListeningSyncPolicyTest {
             ListeningSyncPolicy.errorKey("a", "across") == ListeningSyncPolicy.errorKey("b", "across"),
         )
     }
+    @org.junit.Test
+    fun repeatedWrongAnswerCanonicalizationAndTimeWindow() {
+        org.junit.Assert.assertEquals(
+            ListeningRecallCheck.answerKey("Yes, there's one OF the street."),
+            ListeningRecallCheck.answerKey("yes there is one of the street"),
+        )
+        org.junit.Assert.assertNotEquals(
+            ListeningRecallCheck.answerKey("yes there is one on the street"),
+            ListeningRecallCheck.answerKey("yes there is one of the street"),
+        )
+        org.junit.Assert.assertTrue(ListeningSyncPolicy.rapidRepeat(
+            "2026-11-24T11:45:38+08:00", "2026-11-24T11:45:52+08:00",
+        ))
+        org.junit.Assert.assertFalse(ListeningSyncPolicy.rapidRepeat(
+            "2026-11-24T11:45:38+08:00", "2026-11-25T11:52:04+08:00",
+        ))
+        org.junit.Assert.assertFalse(ListeningSyncPolicy.rapidRepeat("invalid", "invalid"))
+    }
 }
