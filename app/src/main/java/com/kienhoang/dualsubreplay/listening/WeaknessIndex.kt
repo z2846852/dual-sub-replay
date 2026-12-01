@@ -51,6 +51,7 @@ internal data class WeaknessItem(
     val prompt: String = "",
     val memory: Fsrs6.Memory? = null,
 ) {
+    val reviewable: Boolean get() = if (key.type == "expression") prompt.isNotBlank() else examples.isNotEmpty()
     val lastError: String get() = evidence.maxOfOrNull { it.date }.orEmpty()
     val due: Boolean get() = memory == null || memory.dueAt <= System.currentTimeMillis() ||
         evidence.any { WeaknessIndex.eventMillis(it.date) > memory.lastReview }

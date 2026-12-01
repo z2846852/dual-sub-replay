@@ -104,7 +104,9 @@ internal fun ListeningScreen(
     var sitcomMode by remember { mutableStateOf(false) }
     var sitcomSeason by remember { mutableStateOf(1) }
     val packSort = store.recallSort()
-    val activePersonalIds = store.activePersonalMaterials().map { it.id }.toSet()
+    val activePersonalIds = remember(state.packs, state.recallRevision) {
+        store.activePersonalMaterials().map { it.id }.toSet()
+    }
     val orderedPacks = sortListeningPacks(state.packs, packSort, store.recallRecentUsage())
         .filter { it.kind !in PERSONAL_MATERIAL_KINDS || it.id in activePersonalIds }
         .filter { candidate ->
@@ -176,6 +178,7 @@ internal fun ListeningScreen(
                 ) {
                     Icon(Icons.Default.Headphones, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text("听力训练", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { weaknessOpen = true }) { Text("弱点库") }
                     TextButton(onClick = { showSettings = !showSettings }) { Text("设置") }
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "返回 YouTube") }
                 }
@@ -515,11 +518,6 @@ internal fun ListeningScreen(
                                     (cacheProgress.warning?.let { " · ❗$it" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall,
                             )
-                        }
-                    }
-                    item {
-                        Button(onClick = { weaknessOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("个人英语弱点库 · 错题集 / 专项复习")
                         }
                     }
                     item {
@@ -998,11 +996,21 @@ internal fun ListeningScreen(
         )
     }
     if (weaknessOpen) {
-        val library = remember(state.recallRevision, state.packs) { store.weaknessLibrary() }
-        ListeningWeaknessDialog(
-            library = library,
-            materials = store.activePersonalMaterials(),
+        var library by remember { mutableStateOf<WeaknessLibrary?>(null) }
+        LaunchedEffect(state.recallRevision, state.packs) {
+            library = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { store.weaknessLibrary() }
+        }
+        val readyLibrary = library
+        if (readyLibrary == null) {
+            AlertDialog(onDismissRequest = { weaknessOpen = false },
+                title = { Text("个人英语弱点库") },
+                text = { Text("正在归纳本地学习记录…") },
+                confirmButton = { TextButton(onClick = { weaknessOpen = false }) { Text("关闭") } })
+        } else ListeningWeaknessDialog(
+            library = readyLibrary,
+            materials = state.packs.filter { it.id in activePersonalIds },
             busy = busy,
+            syncStatus = message,
             onRefresh = {
                 if (connected && !busy) {
                     busy = true

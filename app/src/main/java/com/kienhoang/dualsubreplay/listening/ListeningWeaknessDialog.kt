@@ -30,6 +30,7 @@ internal fun ListeningWeaknessDialog(
     library: WeaknessLibrary,
     materials: List<ListeningPack>,
     busy: Boolean,
+    syncStatus: String,
     onRefresh: () -> Unit,
     onPlay: (WeaknessExample) -> Unit,
     onReview: (WeaknessItem, WeaknessExample?, Int, String, Boolean) -> Unit,
@@ -44,11 +45,12 @@ internal fun ListeningWeaknessDialog(
     var answer by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<Boolean?>(null) }
     var played by remember { mutableStateOf(false) }
-    val due = library.items.filter { it.due }
+    val due = library.items.filter { it.due && it.reviewable }
     fun begin(item: WeaknessItem) {
         exercise = item
-        example = if (item.key.type == "expression" || item.key.type == "spelling") null
-            else item.examples.firstOrNull()
+        example = if (item.key.type == "expression") null
+            else if (item.examples.isEmpty()) null
+            else item.examples[(item.memory?.reviews ?: 0) % item.examples.size]
         answer = ""
         result = null
         played = false
@@ -127,7 +129,7 @@ internal fun ListeningWeaknessDialog(
                     }
                 }
             },
-            confirmButton = { Button(enabled = detail.examples.isNotEmpty() || (detail.key.type == "expression" && detail.prompt.isNotBlank()),
+            confirmButton = { Button(enabled = detail.reviewable,
                 onClick = { begin(detail) }) { Text("独立复习") } },
             dismissButton = { TextButton(onClick = { selected = null }) { Text("返回") } })
         return
@@ -135,8 +137,12 @@ internal fun ListeningWeaknessDialog(
     AlertDialog(onDismissRequest = onClose, title = { Text("个人英语弱点库") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("知识点 " + library.items.size + " · 到期 " + due.size + " · 已安排 " + (library.items.size - due.size))
+                Text("知识点 " + library.items.size + " · 到期 " + due.size + " · 已安排 " + library.items.count { !it.due })
                 Text("本地规则归纳；AI 候选与真实错误分开。", style = MaterialTheme.typography.bodySmall)
+                if (busy) Text("正在同步…", style = MaterialTheme.typography.bodySmall)
+                else if (syncStatus.isNotBlank()) Text(syncStatus, style = MaterialTheme.typography.bodySmall)
+                val unavailable = library.items.count { !it.reviewable }
+                if (unavailable > 0) Text("另有 " + unavailable + " 项缺少复习材料。", style = MaterialTheme.typography.bodySmall)
                 if (library.missingReferences > 0) Text("另有 " + library.missingReferences + " 条历史缺原句，未归纳。", style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { tab = "全部" }) { Text("知识点") }
@@ -193,7 +199,7 @@ internal fun ListeningWeaknessDialog(
             }
         },
         confirmButton = {
-            val next = due.firstOrNull { it.examples.isNotEmpty() || (it.key.type == "expression" && it.prompt.isNotBlank()) }
+            val next = due.firstOrNull()
             Button(enabled = next != null, onClick = { next?.let { begin(it) } }) { Text("复习到期弱点") }
         },
         dismissButton = {

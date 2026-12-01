@@ -265,6 +265,7 @@ private fun ReviewAttemptRow(
     val title = when {
         type == "raw_note" -> "✎ 自由表达"
         type == "recall_insight" -> "★ 重点收藏"
+        type == "knowledge_review" -> if (event.optBoolean("passed")) "知识点复习 · 通过" else "知识点复习 · 有差异"
         type == "recall_checked" && event.optBoolean("passed") -> "✓ 通过"
         type == "recall_checked" -> "✕ 未通过"
         type == "saved" -> "收藏词"
@@ -290,6 +291,10 @@ private fun ReviewAttemptRow(
         Text(source.ifBlank { event.optString("selected_error").ifBlank { event.optString("word") } },
             style = MaterialTheme.typography.bodySmall, maxLines = 3,
             overflow = TextOverflow.Ellipsis)
+        if (type == "knowledge_review") {
+            Text(event.optString("expected") + " → " + event.optString("observed"),
+                style = MaterialTheme.typography.labelSmall)
+        }
         if (!deleted && type == "recall_checked" && !event.optBoolean("passed")) {
             val wrong = event.optJSONArray("wrong_words")
             if (wrong != null && wrong.length() > 0) {
@@ -313,7 +318,7 @@ private fun ReviewAttemptRow(
                     Text(if (event.optString("review_label") == "typo") "✓ 笔误" else "标笔误")
                 }
             }
-            if (!deleted && type in setOf("recall_checked", "recall_insight", "raw_note")) {
+            if (!deleted && type in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review")) {
                 TextButton(onClick = { onDelete(id) }, enabled = !busy) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }

@@ -303,6 +303,7 @@ internal class ListeningStore(
         require(packs.isNotEmpty() && packs.map { it.id }.distinct().size == packs.size)
         root.put("personal_active_ids", JSONArray(packs.filter { it.kind in PERSONAL_MATERIAL_KINDS }.map { it.id }))
         root.put("ai_weaknesses", findings)
+        root.put("recall_revision", root.optInt("recall_revision") + 1)
         putPacks(packs)
     }
 
@@ -328,7 +329,7 @@ internal class ListeningStore(
         val list = root.optJSONArray("events") ?: return emptyList()
         return (0 until list.length())
             .map { list.getJSONObject(it) }
-            .filter { !it.optBoolean("deleted") && it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note") }
+            .filter { !it.optBoolean("deleted") && it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review") }
             .map { JSONObject(it.toString()) }
     }
 
@@ -344,7 +345,7 @@ internal class ListeningStore(
         for (i in 0 until entries.length()) {
             val item = entries.getJSONObject(i)
             if (item.optString("id") == eventId &&
-                item.optString("type") in setOf("recall_checked", "recall_insight", "raw_note")
+                item.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review")
             ) ids.add(eventId)
         }
         if (ids.isEmpty()) return
@@ -423,7 +424,7 @@ internal class ListeningStore(
             .filter {
                 it.optBoolean("deleted") &&
                     it.optBoolean("synced") &&
-                    it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note")
+                    it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review")
             }.map { JSONObject(it.toString()) }
     }
 
