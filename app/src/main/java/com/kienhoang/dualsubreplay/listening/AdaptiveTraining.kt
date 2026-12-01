@@ -80,7 +80,12 @@ internal object AdaptivePlanner {
         val tags=item.trainingCauses
         val tasks=ArrayList<AdaptiveTask>()
         val known=item.trainingEvidence.map { it.lineKey }.toSet()
-        val example=item.examples.firstOrNull { it.key !in known } ?: item.examples.firstOrNull()
+        val originals=item.examples.filter { it.key in known }.take(1)
+        val otherContexts=item.examples.filter { it.key !in known }
+            .distinctBy { ListeningRecallCheck.answerKey(it.line.en) }
+            .filter { e -> item.trainingEvidence.none { ListeningRecallCheck.answerKey(it.reference)==ListeningRecallCheck.answerKey(e.line.en) } }
+            .take(2)
+        val contexts=(originals+otherContexts).ifEmpty { item.examples.take(1) }
         fun add(mode:String,title:String,prompt:String,expected:String,audio:String="",options:List<String> = emptyList(),
             detail:String="",context:String="",exampleKey:String="",self:Boolean=false) {
             tasks.add(AdaptiveTask(id(key.id,mode,exampleKey),mode,title,prompt,expected,audio,options,detail,context,key.id,exampleKey,self))
@@ -104,8 +109,8 @@ internal object AdaptivePlanner {
             if(item.prompt.isNotBlank() && key.expected.isNotBlank()) add("retrieve","主动表达",item.prompt,key.expected,
                 detail="允许同义表达，自评是否能说出意思。",self=true)
         }
-        if(example!=null && key.type!="expression" && (tags.isEmpty() ||
-            tags.any { it in setOf("sound_confusion","not_heard","memory") })) {
+        if(key.type!="expression" && (tags.isEmpty() ||
+            tags.any { it in setOf("sound_confusion","not_heard","memory") })) for(example in contexts) {
             val label=if(example.key in known) "原句" else "其他语境（不保证未见）"
             val memory="memory" in tags
             // One task for the target token if present; otherwise use a meaning self-check, not dictation.
@@ -122,12 +127,13 @@ internal object AdaptivePlanner {
     }
     fun queue(snapshot:PracticalSnapshot,library:WeaknessLibrary,minutes:Int):List<AdaptiveTask> {
         val budget=minutes.coerceIn(5,60)
-        val allWeak=library.items.sortedWith(weaknessTrainingOrder).flatMap(::weaknessTasks)
-            .filter { snapshot.due(it.id,it.mode) }
+        val allWeak=library.items.sortedWith(weaknessTrainingOrder).flatMap { item ->
+            weaknessTasks(item).filter { item.taskDue(it) }
+        }
         val words=snapshot.content.words.flatMap { w -> UnifiedVocabulary.modes(w).map { mode -> w to mode } }
             .filter { (w,m) -> snapshot.due(w.id,m) }
             .sortedWith(compareBy<Pair<PracticalWord,String>> { snapshot.state(it.first.id,it.second)?.memory?.dueAt ?: Long.MAX_VALUE }
-                .thenBy { it.first.meaning.isBlank() }.thenBy { it.first.id }.thenBy { it.second })
+                .thenBy { it.first.meaning.isBlank() }.thenBy { it.first.id }.thenBy { listOf("meaning","audio","active").indexOf(it.second) })
             .map { (w,m) -> AdaptiveTask(w.id,m,"词汇 · "+when(m) {"meaning"->"看懂";"audio"->"听辨";else->"说出"},
                 when(m) {"meaning"->w.phrase;"audio"->"先听，判断能否认出";else->w.meaning},
                 if(m=="meaning") w.meaning else w.phrase,if(m=="audio") w.phrase else "",

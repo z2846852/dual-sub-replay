@@ -305,7 +305,10 @@ internal class ListeningStore(
         val current = days.last()
         val due = library.items.filter { it.due && it.reviewable }
         val retestDue = dueRetests().size
-        val doneWeakness = current.weaknessIds.size
+        val adaptiveDone=events.filter { it.optString("type")=="practical_review" &&
+            it.optString("knowledge_id").isNotBlank() && OverviewStats.dateOf(it.optString("created_at"))==today.toString() }
+            .map { it.optString("knowledge_id") }.toSet()
+        val doneWeakness = (current.weaknessIds+adaptiveDone).size
         val doneRetests = current.retestIds.size
         return EnglishOverviewData(
             today = today.toString(),

@@ -114,7 +114,7 @@ internal fun ListeningWeaknessDialog(
                         Text(if (detail.suggested) "AI 提供的候选，尚未确认" else
                             detail.evidence.size.toString() + " 条错误证据 · " +
                                 detail.evidence.map { it.date.take(10) }.distinct().size + " 天")
-                        Text(if (detail.due) "待复习" else "已安排下次复习")
+                        Text(if(detail.inputOnly) "不进入训练队列" else if(!detail.reviewable) "待补充材料" else if (detail.due) "待复习" else "已安排下次复习")
                         val causes = detail.evidence.flatMap { it.causes }.toSet()
                         if(causes.isNotEmpty()) Text("自评原因："+RecallCauses.display(causes),style=MaterialTheme.typography.bodySmall)
                         if(detail.inputOnly) Text("仅输入/拼写问题，保留历史，不进入自动专项队列。")
@@ -196,7 +196,7 @@ internal fun ListeningWeaknessDialog(
                                     Text(item.key.expected.ifBlank { "（无）" } + " → " + item.key.observed.ifBlank { "（漏听）" },
                                         style = MaterialTheme.typography.titleSmall)
                                     Text(item.key.label + " · " + (if (item.suggested) "待验证" else item.evidence.size.toString() + " 条证据") +
-                                        " · " + if(item.inputOnly) "仅输入问题" else if (item.due) "到期" else "已安排", style = MaterialTheme.typography.labelSmall)
+                                        " · " + if(item.inputOnly) "仅输入问题" else if(!item.reviewable) "待补充材料" else if (item.due) "到期" else "已安排", style = MaterialTheme.typography.labelSmall)
                                 }
                                 HorizontalDivider()
                             }

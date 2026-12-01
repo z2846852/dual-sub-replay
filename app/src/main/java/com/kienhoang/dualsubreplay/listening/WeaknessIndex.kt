@@ -51,11 +51,20 @@ internal data class WeaknessItem(
     val suggested: Boolean = false,
     val prompt: String = "",
     val memory: Fsrs6.Memory? = null,
+    val adaptiveProgress: Map<String,Fsrs6.Memory> = emptyMap(),
 ) {
-    val reviewable: Boolean get() = !inputOnly && if (key.type == "expression") prompt.isNotBlank() else examples.isNotEmpty()
+    val reviewable: Boolean get() = !inputOnly && AdaptivePlanner.weaknessTasks(this).isNotEmpty()
     val lastError: String get() = evidence.maxOfOrNull { it.date }.orEmpty()
-    val due: Boolean get() = memory == null || memory.dueAt <= System.currentTimeMillis() ||
-        evidence.any { WeaknessIndex.eventMillis(it.date) > memory.lastReview }
+    fun taskDue(task:AdaptiveTask):Boolean {
+        val state=adaptiveProgress[task.id] ?: return true
+        return state.dueAt<=System.currentTimeMillis() ||
+            trainingEvidence.any { WeaknessIndex.eventMillis(it.date)>state.lastReview }
+    }
+    val due: Boolean get() {
+        if(inputOnly) return false
+        val tasks=AdaptivePlanner.weaknessTasks(this)
+        return tasks.any(::taskDue)
+    }
 }
 internal data class WeaknessLibrary(
     val items: List<WeaknessItem>,
@@ -157,6 +166,9 @@ internal object WeaknessIndex {
         }
         val reviews = active.filter { it.optString("type") == "knowledge_review" }
             .groupBy { it.optString("knowledge_id") }
+        val adaptive = active.filter { it.optString("type")=="practical_review" && it.optString("knowledge_id").isNotBlank() }
+            .groupBy { it.optString("knowledge_id") }
+            .mapValues { (_,rows) -> PracticalStats.progress(rows).associate { it.id to it.memory } }
         val items = evidence.map { (key, rows) ->
             val note = notes[key]
             val target = key.expected
@@ -173,7 +185,8 @@ internal object WeaknessIndex {
                         state, grade, time, event.optString("created_at").take(10))
                 }
             WeaknessItem(key, rows.sortedByDescending { it.date }, related,
-                note?.optString("note").orEmpty(), rows.isEmpty(), note?.optString("prompt_zh").orEmpty(), memory)
+                note?.optString("note").orEmpty(), rows.isEmpty(), note?.optString("prompt_zh").orEmpty(), memory,
+                adaptive[key.id].orEmpty())
         }.sortedWith(weaknessTrainingOrder)
         return WeaknessLibrary(items, active.filter { it.optString("type") == "raw_note" }
             .sortedByDescending { it.optString("created_at") }, missing)
