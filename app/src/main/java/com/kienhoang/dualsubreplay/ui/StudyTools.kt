@@ -108,6 +108,10 @@ internal class StudyTools(
     var learning by mutableStateOf<Set<String>>(emptySet())
         internal set
 
+    /** Occurrences in the currently loaded caption range, not lifetime playback counts. */
+    var captionWordCounts by mutableStateOf<Map<String, Int>>(emptyMap())
+        internal set
+
     var comprehension by mutableStateOf<VideoComprehension?>(null)
         internal set
 
@@ -216,6 +220,7 @@ internal fun rememberStudyTools(
     }
     val lineKeys = counted?.takeIf { it.first == videoId }?.second
     val comprehension = remember(lineKeys, known, learning) { lineKeys?.let { videoComprehension(it, known, learning) } }
+    val captionWordCounts = remember(lineKeys) { lineKeys.orEmpty().flatten().groupingBy { it }.eachCount() }
     LaunchedEffect(settings.ankiDroid) { tools.ankiInstalled = settings.ankiDroid && tools.anki.installed() }
     CountPlayedLines(tools, state, language, learning, settings)
     SideEffect {
@@ -226,6 +231,7 @@ internal fun rememberStudyTools(
         tools.seen = seen
         tools.learning = learning
         tools.comprehension = comprehension
+        tools.captionWordCounts = captionWordCounts
     }
     return tools
 }
@@ -275,9 +281,15 @@ internal fun ComprehensionChip() {
     // A new score counts up or down to its number instead of jumping.
     val percent by animateIntAsState(comprehension.percent, tween(SCORE_ANIMATION_MS), label = "known percent")
     TextButton(onClick = { open = true }, modifier = Modifier.testTag("comprehension_chip")) {
-        Text(stringResource(R.string.study_comprehension_chip, percent), style = MaterialTheme.typography.labelMedium)
+        Text(if (tools.language == "en") "字幕覆盖 $percent%" else stringResource(R.string.study_comprehension_chip, percent), style = MaterialTheme.typography.labelMedium)
     }
-    if (open) ComprehensionDialog(tools, comprehension, onDismiss = { open = false })
+    if (open) {
+        if (tools.language == "en") {
+            CaptionVocabularyDialog(tools, comprehension, onDismiss = { open = false })
+        } else {
+            ComprehensionDialog(tools, comprehension, onDismiss = { open = false })
+        }
+    }
 }
 
 @Composable

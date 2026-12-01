@@ -232,6 +232,7 @@ fun DualSubApp(
                 LocalDictation provides studyRunner.dictation,
                 LocalAiSubtitleActions provides aiSubtitleActions,
                 LocalWholeTranscript provides wholeTranscript,
+                LocalCaptionVocabularyStore provides listeningStore,
             ) {
                 DualSubExperience(
                     state = state,
