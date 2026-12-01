@@ -57,6 +57,7 @@ internal fun EnglishOverviewScreen(
     busy: Boolean,
     onClose: () -> Unit,
     onRefresh: () -> Unit,
+    onModule: (String) -> Unit,
     onPractice: () -> Unit,
     onWeakness: (String, String?) -> Unit,
     onRetest: () -> Unit,
@@ -73,6 +74,7 @@ internal fun EnglishOverviewScreen(
         data = withContext(Dispatchers.Default) { store.overview() }
     }
     val report = data
+    val practical = remember(state) { store.practicalSnapshot() }
     Scaffold(topBar = {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("English · 学习总览", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -87,6 +89,19 @@ internal fun EnglishOverviewScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
+                OverviewCard("实用英语 · 学习模块") {
+                    Text("词汇优先，其次听力、阅读、口语；不设写作和拼写考核。", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ModuleTile("词汇与表达","单词 · 搭配 · 俚语", practical.content.words.size.toString() + " 词组 · " + practical.dueWords + " 待练",Modifier.weight(1f)) { onModule("vocabulary") }
+                        ModuleTile("听力理解","听懂 · 听辨 · 复述",report.days.last().practicedIds.size.toString() + " 句今日",Modifier.weight(1f)) { onModule("listening") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ModuleTile("阅读理解","电影 · 游戏 · 旅游",practical.content.readings.size.toString() + " 篇 · 今日 " + (practical.todayReviews["reading"] ?: 0),Modifier.weight(1f)) { onModule("reading") }
+                        ModuleTile("口语表达","Raw 邮箱 · AI 审核",practical.raw.size.toString() + " 篇 · 今日 " + practical.todayRaw,Modifier.weight(1f)) { onModule("speaking") }
+                    }
+                }
+            }
+            item {
                 OverviewCard("今日训练 · " + report.today) {
                     val today = report.days.last()
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -95,11 +110,14 @@ internal fun EnglishOverviewScreen(
                         Text(goal.toString())
                         TextButton(enabled = goal < 50, onClick = { goal += 5; prefs.edit().putInt("daily_sentence_goal", goal).apply() }) { Text("+") }
                     }
+                    PlanRow("词汇与表达", practical.todayReviews["vocabulary"] ?: 0, 10, "练习", { onModule("vocabulary") })
                     PlanRow("听力复述", today.practicedIds.size, goal, "练习", onPractice)
                     PlanRow("弱点复习", report.doneWeakness, report.doneWeakness + report.dueWeakness,
                         "复习", { onWeakness("到期", null) }, report.dueWeakness > 0)
                     PlanRow("隔天复查", report.doneRetests, report.doneRetests + report.dueRetests,
                         "复查", onRetest, report.dueRetests > 0)
+                    PlanRow("阅读理解", practical.todayReviews["reading"] ?: 0, 1, "阅读", { onModule("reading") })
+                    PlanRow("自由口语", practical.todayRaw, 1, "表达", { onModule("speaking") })
                     Text("今日独立首次正确 " + (today.accuracy?.let { it.toString() + "%" } ?: "暂无") +
                         " · 样本 " + today.independentChecks + " · Raw " + today.rawCount,
                         style = MaterialTheme.typography.bodySmall)
@@ -145,7 +163,7 @@ internal fun EnglishOverviewScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         TextButton(onClick = { onWeakness("全部", null) }, modifier = Modifier.weight(1f)) { Text("全部弱点") }
                         TextButton(onClick = { onWeakness("候选", null) }, modifier = Modifier.weight(1f)) { Text("待验证") }
-                        TextButton(onClick = { onWeakness("Raw", null) }, modifier = Modifier.weight(1f)) { Text("Raw " + report.rawNotes) }
+                        TextButton(onClick = { onModule("speaking") }, modifier = Modifier.weight(1f)) { Text("Raw " + report.rawNotes) }
                     }
                 }
             }
@@ -186,12 +204,24 @@ internal fun EnglishOverviewScreen(
                 }
             }
             item {
-                OverviewCard("生词与复习") {
+                OverviewCard("原有生词与听辨复习") {
                     MetricRow("已收藏" to report.savedVocabulary.toString(), "到期词卡" to report.dueVocabulary.toString())
                     TextButton(onClick = onVocabulary) { Text("进入听力词汇复习") }
                 }
             }
             item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun ModuleTile(title: String, subtitle: String, status: String, modifier: Modifier, onClick: () -> Unit) {
+    Card(modifier = modifier.clickable(onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall)
+            Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
     }
 }

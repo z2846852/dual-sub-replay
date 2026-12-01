@@ -147,7 +147,12 @@ internal class ListeningGitHub(
                     val packs = pullPacks(token)
                     val sitcomEpisodes = pullSeriesEpisodes(token)
                     val findings = pullWeaknessFindings(token)
+                    val practical = getFile(token, "content/practical.json")?.first?.let(::JSONObject)
+                    val speaking = getFile(token, "analysis/speaking.json")?.first?.let(::JSONObject)
+                    practical?.let { PracticalContent.parse(it) }
+                    speaking?.let { SpeakingFeedback.parse(it) }
                     store.putManifestPacks(packs, findings)
+                    store.putPracticalContent(practical,speaking)
                     store.putSeriesEpisodes(sitcomEpisodes)
                     // Sync completion immediately queues cached natural audio for every distinct sentence.
                     // The cache worker is resumable and rate-limited; GitHub sync returns without waiting.
@@ -186,7 +191,12 @@ internal class ListeningGitHub(
                     require(packs.isNotEmpty()) { "云端课程清单为空，保留原有本地内容" }
                     val sitcomEpisodes = pullSeriesEpisodes(token)
                     val findings = pullWeaknessFindings(token)
+                    val practical = getFile(token, "content/practical.json")?.first?.let(::JSONObject)
+                    val speaking = getFile(token, "analysis/speaking.json")?.first?.let(::JSONObject)
+                    practical?.let { PracticalContent.parse(it) }
+                    speaking?.let { SpeakingFeedback.parse(it) }
                     store.putManifestPacks(packs, findings)
+                    store.putPracticalContent(practical,speaking)
                     store.putSeriesEpisodes(sitcomEpisodes)
                     ListeningVoicePrefetch.schedule(application, packs)
                     val newlyAdded = packs.count { it.id !in existingIds }
@@ -434,7 +444,7 @@ internal class ListeningGitHub(
                                 for (line in raw.lineSequence().filter { it.isNotBlank() }) {
                                     val item = runCatching { JSONObject(line) }.getOrNull() ?: continue
                                     if (
-                                        item.optString("type") in setOf("recall_checked", "recall_insight", "knowledge_review", "recall_retention") &&
+                                        item.optString("type") in setOf("recall_checked", "recall_insight", "knowledge_review", "recall_retention", "practical_review") &&
                                         item.optString("device_id") == device &&
                                         item.optString("id").isNotBlank() &&
                                         attempts.size < 15_000

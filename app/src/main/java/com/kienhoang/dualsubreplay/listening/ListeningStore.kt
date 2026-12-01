@@ -337,6 +337,60 @@ internal class ListeningStore(
         )
     }
 
+    @Synchronized fun practicalSnapshot(): PracticalSnapshot {
+        val catalog = root.optJSONObject("practical_content")?.let(PracticalContent::parse) ?: PracticalContent.empty
+        val reports = root.optJSONObject("speaking_feedback")?.let(SpeakingFeedback::parse).orEmpty()
+        val array = root.optJSONArray("events") ?: JSONArray()
+        val events = (0 until array.length()).map { array.getJSONObject(it) }
+            .filter { !it.optBoolean("deleted") }.distinctBy { it.optString("id") }
+        val raw = events.filter { it.optString("type") == "raw_note" }.sortedByDescending { it.optString("created_at") }
+            .map { JSONObject(it.toString()) }
+        val today = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
+        val todays = events.filter { OverviewStats.dateOf(it.optString("created_at")) == today }
+        val counts = todays.filter { it.optString("type") == "practical_review" }
+            .groupBy { it.optString("skill") }.mapValues { (_, rows) ->
+                rows.map { it.optString("item_id") + "/" + it.optString("mode") }.distinct().size
+            }
+        return PracticalSnapshot(catalog,raw,reports,PracticalStats.progress(events),counts,
+            todays.count { it.optString("type") == "raw_note" })
+    }
+
+    @Synchronized fun putPracticalContent(catalog: JSONObject?, reviews: JSONObject?) {
+        catalog?.let { PracticalContent.parse(it) }
+        reviews?.let { SpeakingFeedback.parse(it) }
+        if (catalog == null && reviews == null) return
+        catalog?.let { root.put("practical_content",it) }
+        reviews?.let { root.put("speaking_feedback",it) }
+        changedRecall()
+    }
+
+    @Synchronized fun addSpeakingRaw(topic: PracticalTopic?, text: String): Boolean {
+        if (text.isBlank() || text.length > 5000) return false
+        val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
+        events.put(event("raw_note","","speaking-raw",topic?.id.orEmpty())
+            .put("skill","speaking").put("source","speaking_raw").put("text",text)
+            .put("topic_id",topic?.id.orEmpty()).put("prompt",topic?.en.orEmpty())
+            .put("pack_title",topic?.scene ?: "自由口语").put("reviewed_by_ai",false))
+        changedRecall()
+        return true
+    }
+
+    @Synchronized fun recordPracticalReview(id: String, mode: String, passed: Boolean) {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,100}")))
+        val skill = when (mode) {
+            "meaning","audio","active" -> "vocabulary"
+            "reading" -> "reading"
+            "meaning_listening" -> "listening"
+            else -> error("unsupported practice mode")
+        }
+        val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
+        events.put(event("practical_review","","practical-" + skill,id)
+            .put("skill",skill).put("item_id",id).put("mode",mode)
+            .put("grade",if (passed) 3 else 1).put("passed",passed)
+            .put("self_assessed",mode in setOf("meaning","audio","active")))
+        changedRecall()
+    }
+
     @Synchronized fun weaknessLibrary(): WeaknessLibrary {
         val list = root.optJSONArray("events") ?: JSONArray()
         return WeaknessIndex.build((0 until list.length()).map { list.getJSONObject(it) },
@@ -382,7 +436,7 @@ internal class ListeningStore(
         val list = root.optJSONArray("events") ?: return emptyList()
         return (0 until list.length())
             .map { list.getJSONObject(it) }
-            .filter { !it.optBoolean("deleted") && it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review") }
+            .filter { !it.optBoolean("deleted") && it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review") }
             .map { JSONObject(it.toString()) }
     }
 
@@ -398,7 +452,7 @@ internal class ListeningStore(
         for (i in 0 until entries.length()) {
             val item = entries.getJSONObject(i)
             if (item.optString("id") == eventId &&
-                item.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review")
+                item.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review")
             ) ids.add(eventId)
         }
         if (ids.isEmpty()) return
@@ -477,7 +531,7 @@ internal class ListeningStore(
             .filter {
                 it.optBoolean("deleted") &&
                     it.optBoolean("synced") &&
-                    it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review")
+                    it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review")
             }.map { JSONObject(it.toString()) }
     }
 
@@ -500,7 +554,7 @@ internal class ListeningStore(
         for (raw in remote.take(15_000)) {
             val id = raw.optString("id")
             if (id.isBlank() || id in ids ||
-                raw.optString("type") !in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "recall_retention")
+                raw.optString("type") !in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "recall_retention", "practical_review")
             ) continue
             list.put(
                 JSONObject(raw.toString())

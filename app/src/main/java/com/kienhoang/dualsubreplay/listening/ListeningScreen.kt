@@ -148,6 +148,7 @@ internal fun ListeningScreen(
     var weaknessOpen by remember { mutableStateOf(false) }
     var overviewOpen by remember { mutableStateOf(startInOverview) }
     var overviewVocabOpen by remember { mutableStateOf(false) }
+    var practicalModule by remember { mutableStateOf<String?>(null) }
     var weaknessInitialTab by remember { mutableStateOf("全部") }
     var weaknessFocusId by remember { mutableStateOf<String?>(null) }
     fun openWeakness(tab: String = "全部", focusId: String? = null) {
@@ -215,6 +216,7 @@ internal fun ListeningScreen(
                             showSettings = true
                         }
                     },
+                    onModule = { module -> practicalModule = module },
                     onPractice = { openPractice() },
                     onWeakness = { tab, focus -> openWeakness(tab, focus) },
                     onRetest = { delayedReviewOpen = true },
@@ -1053,6 +1055,54 @@ internal fun ListeningScreen(
                 rawEditor = null
             },
             onDismiss = { rawEditor = null },
+        )
+    }
+    val activeModule = practicalModule
+    if (activeModule != null) {
+        val snapshot = remember(state) { store.practicalSnapshot() }
+        PracticalModuleScreen(
+            module = activeModule,
+            snapshot = snapshot,
+            busy = busy,
+            connected = connected,
+            syncStatus = message,
+            onClose = { ListeningPlayback.stop(ctx); practicalModule = null },
+            onPlay = { text ->
+                val practice = ListeningPack("practical-voice","实用英语","A2",
+                    listOf(ListeningLine("line","A",text,"")))
+                ListeningPlayback.start(ctx,practice,0,oneShot = true)
+            },
+            onReview = store::recordPracticalReview,
+            onSaveRaw = store::addSpeakingRaw,
+            onUploadRaw = { ids ->
+                if (connected && !busy && ids.isNotEmpty()) {
+                    busy = true
+                    scope.launch {
+                        try { message = github.syncNow(approvedEventIds = ids) }
+                        finally { busy = false }
+                    }
+                }
+            },
+            onSync = {
+                if (connected && !busy) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val contentResult = github.refreshContentNow()
+                            message = contentResult + "；" + github.refreshCloudReviewHistory()
+                        } finally { busy = false }
+                    }
+                }
+            },
+            onExistingWords = {
+                practicalModule = null
+                reviewWord = store.reviewCandidates().firstOrNull()
+                answerVisible = false
+                overviewVocabOpen = true
+            },
+            onRecall = { practicalModule = null; openPractice() },
+            onWeakness = { practicalModule = null; openWeakness("全部") },
+            onRetest = { practicalModule = null; delayedReviewOpen = true },
         )
     }
     if (overviewVocabOpen) {
