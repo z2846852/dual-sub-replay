@@ -328,7 +328,7 @@ internal class ListeningStore(
             doneWeakness = doneWeakness,
             dueRetests = retestDue,
             doneRetests = doneRetests,
-            dueVocabulary = snap.due,
+            dueVocabulary = reviewCandidates().size,
             savedVocabulary = snap.saved,
             topWeaknesses = library.items.filter { !it.suggested }.sortedByDescending { it.evidence.size }.take(5),
             materials = active.map { pack ->

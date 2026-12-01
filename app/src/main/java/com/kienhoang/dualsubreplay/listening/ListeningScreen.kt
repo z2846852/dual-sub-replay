@@ -147,6 +147,7 @@ internal fun ListeningScreen(
     var delayedReviewOpen by remember { mutableStateOf(false) }
     var weaknessOpen by remember { mutableStateOf(false) }
     var overviewOpen by remember { mutableStateOf(startInOverview) }
+    var overviewVocabOpen by remember { mutableStateOf(false) }
     var weaknessInitialTab by remember { mutableStateOf("全部") }
     var weaknessFocusId by remember { mutableStateOf<String?>(null) }
     fun openWeakness(tab: String = "全部", focusId: String? = null) {
@@ -222,7 +223,11 @@ internal fun ListeningScreen(
                         showUploadReview = true
                     },
                     onMaterial = { openPractice(it) },
-                    onVocabulary = { overviewOpen = false; reviewMode = true },
+                    onVocabulary = {
+                        reviewWord = store.reviewCandidates().firstOrNull()
+                        answerVisible = false
+                        overviewVocabOpen = true
+                    },
                 )
             } else Scaffold(topBar = {
                 Row(
@@ -1048,6 +1053,41 @@ internal fun ListeningScreen(
                 rawEditor = null
             },
             onDismiss = { rawEditor = null },
+        )
+    }
+    if (overviewVocabOpen) {
+        val target = reviewWord
+        AlertDialog(
+            onDismissRequest = { overviewVocabOpen = false },
+            title = { Text("生词听辨复习") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (target == null) Text("当前没有待复习词卡。")
+                    else {
+                        Text("先听音，再显示答案并自评。")
+                        Button(onClick = {
+                            val practice = ListeningPack("self-test", "听辨自测", "A2",
+                                listOf(ListeningLine("word", "A", target, "")))
+                            ListeningPlayback.start(ctx, practice, 0, oneShot = true)
+                        }) { Text("播放声音") }
+                        TextButton(onClick = { answerVisible = true }) { Text("显示答案") }
+                        if (answerVisible) {
+                            Text(target, style = MaterialTheme.typography.headlineSmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf("again" to "没认出", "hard" to "很费力", "good" to "认出", "easy" to "立即认出")
+                                    .forEach { (rating, label) ->
+                                        OutlinedButton(onClick = {
+                                            store.addReview(target, rating)
+                                            reviewWord = store.reviewCandidates().firstOrNull()
+                                            answerVisible = false
+                                        }) { Text(label) }
+                                    }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { overviewVocabOpen = false }) { Text("关闭") } },
         )
     }
     if (weaknessOpen) {

@@ -103,7 +103,7 @@ internal fun EnglishOverviewScreen(
                     Text("今日独立首次正确 " + (today.accuracy?.let { it.toString() + "%" } ?: "暂无") +
                         " · 样本 " + today.independentChecks + " · Raw " + today.rawCount,
                         style = MaterialTheme.typography.bodySmall)
-                    Text("复习目标随到期任务更新；已做不等于已掌握。", style = MaterialTheme.typography.labelSmall)
+                    Text("复习目标随到期队列更新；已练不等于已掌握，重新到期可再次练习。", style = MaterialTheme.typography.labelSmall)
                 }
             }
             item {
