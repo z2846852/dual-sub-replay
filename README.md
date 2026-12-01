@@ -294,3 +294,5 @@ Windows 环境可将 `./gradlew` 替换为 `gradlew.bat`。未经编译验证的
 - **原项目贡献者：** [CONTRIBUTORS.md](CONTRIBUTORS.md)。
 
 原项目的名称、图标及商标授权不等同于代码 MIT 许可。公开分发重新包装的 Fork 时应采用自己的名称、图标和 Android 包名，并注明基于原项目开发；本中文说明仅描述个人使用的 Fork，不宣称受到原作者认可或支持。
+
+历史分支已执行一次性归档清理，旧分支的独有提交可从 [归档清单](https://github.com/z2846852/dual-sub-replay/blob/archive/retired-branches-2026-12-01/archived-branches.tsv) 按原 SHA 查找。归档标签不属于日常开发，也不合并旧代码树；恢复有用功能时必须先与当前 main 比较，按当前需求移植，不重新创建历史开发分支。
