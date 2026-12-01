@@ -308,6 +308,7 @@ class StudyToolsUiTest {
                         language = "en"
                         known = setOf("i", "like")
                         comprehension = VideoComprehension(3, 2, 0, setOf("cats"), setOf(0))
+                        captionWordCounts = mapOf("i" to 1, "like" to 1, "cats" to 1)
                     }
                 }
             CompositionLocalProvider(LocalStudyTools provides tools) {
@@ -322,9 +323,12 @@ class StudyToolsUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Known 66%").assertIsDisplayed()
+        composeRule.onNodeWithText("字幕覆盖 66%").assertIsDisplayed()
         saveUiEvidence("study-known-words-chip", composeRule.onRoot().captureToImage())
         composeRule.onNodeWithTag("comprehension_chip").performClick()
+        composeRule.onNodeWithTag("caption_vocab_word_cats").performScrollTo().performClick()
+        composeRule.onNodeWithText("当前字幕出现：1 次").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("返回词汇统计").performScrollTo().performClick()
         composeRule.onNodeWithTag("mark_all_known").performClick()
         composeRule.onNodeWithTag("confirm_mark_all_known").assertIsDisplayed()
         saveUiEvidence("study-mark-all-known")
