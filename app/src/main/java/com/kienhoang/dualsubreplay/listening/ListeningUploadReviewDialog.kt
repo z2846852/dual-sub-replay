@@ -45,6 +45,8 @@ internal fun ListeningUploadReviewDialog(
     packs: List<ListeningPack>,
     focusedLineKey: String?,
     bookmarked: Set<String>,
+    causeScopes: Map<String, Map<String, Set<String>>>,
+    onSetCauses: (String,WeaknessKey?,Set<String>) -> Unit,
     pendingUploadCount: Int,
     pendingDeleteCount: Int,
     statusMessage: String,
@@ -188,6 +190,12 @@ internal fun ListeningUploadReviewDialog(
                                                 bookmarked = bookmarked,
                                                 busy = busy,
                                                 onBookmark = onBookmark,
+                                                causes = causeScopes[item.optString("id")].orEmpty(),
+                                                reference = item.optString("reference").ifBlank {
+                                                    packs.firstOrNull { it.id == item.optString("dialogue_id") }
+                                                        ?.lines?.firstOrNull { it.id == item.optString("line_id") }?.en.orEmpty()
+                                                },
+                                                onSetCauses = onSetCauses,
                                                 onTypo = onTypo,
                                                 onDelete = { confirmDelete = item },
                                             )
@@ -253,6 +261,9 @@ private fun ReviewAttemptRow(
     bookmarked: Set<String>,
     busy: Boolean,
     onBookmark: (String, String) -> Unit,
+    causes: Map<String,Set<String>>,
+    reference: String,
+    onSetCauses: (String,WeaknessKey?,Set<String>) -> Unit,
     onTypo: (String) -> Unit,
     onDelete: (String) -> Unit,
 ) {
@@ -265,6 +276,7 @@ private fun ReviewAttemptRow(
     val title = when {
         type == "raw_note" -> "✎ 自由表达"
         type == "recall_insight" -> "★ 重点收藏"
+        type == "recall_diagnosis" -> "自评标签更新"
         type == "practical_review" -> "实用英语 · " + event.optString("mode") + if (event.optBoolean("passed")) " · 通过" else " · 待练"
         type == "knowledge_review" -> if (event.optBoolean("passed")) "知识点复习 · 通过" else "知识点复习 · 有差异"
         type == "recall_checked" && event.optBoolean("passed") -> "✓ 通过"
@@ -292,11 +304,23 @@ private fun ReviewAttemptRow(
         Text(source.ifBlank { event.optString("selected_error").ifBlank { event.optString("word") } },
             style = MaterialTheme.typography.bodySmall, maxLines = 3,
             overflow = TextOverflow.Ellipsis)
+        if (type == "recall_diagnosis") {
+            Text((event.optString("expected") + " → " + event.optString("observed")).takeIf { event.optString("target_key").isNotBlank() } ?: "整句")
+            Text(RecallCauses.display(RecallCauses.tags(event)).ifBlank { "已清除该范围标签" },
+                style = MaterialTheme.typography.labelSmall)
+        }
         if (type == "knowledge_review") {
             Text(event.optString("expected") + " → " + event.optString("observed"),
                 style = MaterialTheme.typography.labelSmall)
         }
         if (!deleted && type == "recall_checked" && !event.optBoolean("passed")) {
+            var editCauses by remember(id) { mutableStateOf(false) }
+            if(causes.values.any { it.isNotEmpty() }) Text(RecallCauses.display(RecallCauses.combined(causes)),
+                style=MaterialTheme.typography.labelSmall)
+            TextButton(onClick={editCauses=!editCauses},enabled=!busy) { Text(if(editCauses) "收起标签" else "补充/修改原因") }
+            if(editCauses) RecallCauseChips(id,
+                if(source.isBlank()) emptyList() else WeaknessIndex.differences(reference,source),
+                causes,onSetCauses,!busy)
             val wrong = event.optJSONArray("wrong_words")
             if (wrong != null && wrong.length() > 0) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {

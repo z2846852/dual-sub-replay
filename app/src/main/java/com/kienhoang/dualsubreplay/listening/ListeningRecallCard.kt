@@ -87,7 +87,10 @@ internal fun ListeningRecallCard(
     onAutoAdvance: () -> Unit,
     onToggleWrongOnly: () -> Unit,
     onPlayLine: (Int) -> Unit,
-    onCheck: (String, Boolean) -> Unit,
+    onCheck: (String, Boolean) -> String,
+    existingAttemptId: String?,
+    causeScopes: Map<String, Map<String, Set<String>>>,
+    onSetCauses: (String, WeaknessKey?, Set<String>) -> Unit,
     onHint: (Int) -> Unit,
     onSaveDraft: (String) -> Unit,
     onSaveInsight: (String, String, String) -> Unit,
@@ -110,6 +113,7 @@ internal fun ListeningRecallCard(
     var lastChecked by remember(pack.id, line.id) {
         mutableStateOf(if (progress.attempts > 0) progress.lastAnswer else null)
     }
+    var checkedId by remember(pack.id, line.id) { mutableStateOf(existingAttemptId) }
     var revealed by remember(pack.id, line.id) { mutableIntStateOf(0) }
     var showChinese by remember(pack.id, line.id) { mutableStateOf(false) }
     val translationContext = LocalContext.current.applicationContext
@@ -168,7 +172,7 @@ internal fun ListeningRecallCard(
     fun checkAnswer() {
         if (!canCheck || (progress.passed && checkedCurrent)) return
         val perfect = ListeningRecallCheck.compare(line.en, answer).perfect
-        onCheck(answer, correctionPending)
+        checkedId = onCheck(answer, correctionPending)
         lastChecked = answer
         revealed = 0
         correctionPending = false
@@ -333,6 +337,25 @@ internal fun ListeningRecallCard(
                         modifier = Modifier.weight(1.5f).testTag("recall_result"),
                     )
                 }
+            }
+            if (answer.isBlank() && !playing && !checkedCurrent) {
+                TextButton(onClick = {
+                    checkedId = onCheck("", false)
+                    lastChecked = ""
+                    revealed = 0
+                    correctionPending = false
+                    advancePending = false
+                    checkedId?.let { id -> onSetCauses(id,null,setOf("not_heard")) }
+                }, modifier=Modifier.testTag("recall_completely_missed")) { Text("整句没听到 / 无法复述") }
+            }
+            val sourceId = checkedId ?: existingAttemptId
+            if (checkedCurrent && sourceId != null && comparison != null && !comparison.perfect) {
+                RecallCauseChips(
+                    sourceId=sourceId,
+                    targets=if(answer.isBlank()) emptyList() else WeaknessIndex.differences(line.en,answer,isSitcom),
+                    scopes=causeScopes[sourceId].orEmpty(),
+                    onSet=onSetCauses,
+                )
             }
             // Inline tools: quick feedback stays visible, while correction and bookmarking share one row.
             if (progress.attempts > 0) {

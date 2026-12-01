@@ -134,7 +134,7 @@ internal class ListeningStore(
     private fun compactPendingRecallDuplicates() {
         val entries = root.optJSONArray("events") ?: return
         val all = (0 until entries.length()).map { entries.getJSONObject(it) }
-        val linkedIds = all.filter { it.optString("type") == "recall_insight" }
+        val linkedIds = all.filter { it.optString("type") in setOf("recall_insight","recall_diagnosis") }
             .map { it.optString("source_event_id") }.toSet()
         val previous = HashMap<List<String>, JSONObject>()
         val removed = HashSet<String>()
@@ -173,8 +173,7 @@ internal class ListeningStore(
             previous.optInt("differences") != current.optInt("differences")
         ) return false
         val answer = ListeningRecallCheck.answerKey(current.optString("checked_input"))
-        return answer.isNotEmpty() &&
-            answer == ListeningRecallCheck.answerKey(previous.optString("checked_input")) &&
+        return answer == ListeningRecallCheck.answerKey(previous.optString("checked_input")) &&
             ListeningSyncPolicy.rapidRepeat(previous.optString("created_at"), current.optString("created_at"))
     }
 
@@ -432,11 +431,56 @@ internal class ListeningStore(
     }
 
     /** All on-device attempts, including already uploaded or remotely restored history. */
+    @Synchronized fun recallCauseScopes(): Map<String, Map<String, Set<String>>> {
+        val events = root.optJSONArray("events") ?: return emptyMap()
+        return RecallCauses.latest((0 until events.length()).map { events.getJSONObject(it) })
+    }
+
+    @Synchronized fun latestRecallAttemptId(pack: ListeningPack,line: ListeningLine,answer: String): String? {
+        val events = root.optJSONArray("events") ?: return null
+        return (events.length()-1 downTo 0).asSequence().map { events.getJSONObject(it) }
+            .firstOrNull { it.optString("type") == "recall_checked" && !it.optBoolean("deleted") &&
+                it.optString("device_id") == root.optString("device_id") &&
+                it.optString("dialogue_id") == pack.id && it.optString("line_id") == line.id &&
+                it.optString("checked_input") == answer.take(1000) &&
+                (it.optString("reference").isBlank() || it.optString("reference") == line.en)
+            }?.optString("id")
+    }
+
+    @Synchronized fun setRecallCauses(sourceId: String, target: WeaknessKey?, tags: Set<String>) {
+        require(tags.all { it in RecallCauses.labels })
+        val events = root.optJSONArray("events") ?: return
+        val rows = (0 until events.length()).map { events.getJSONObject(it) }
+        val source = rows.firstOrNull { it.optString("id") == sourceId &&
+            it.optString("type") == "recall_checked" && !it.optBoolean("deleted") } ?: return
+        val scope = target?.id.orEmpty()
+        val previous = RecallCauses.latest(rows)[sourceId]?.get(scope).orEmpty()
+        if (previous == tags) return
+        // Replace pending snapshots for this exact target, never rewrite a synced attempt or diagnosis.
+        // If a prior snapshot is already in flight, its older timestamp still loses to the new snapshot.
+        val next = JSONArray()
+        for (row in rows) {
+            if (row.optString("type") == "recall_diagnosis" && !row.optBoolean("synced") &&
+                !row.optBoolean("deleted") && row.optString("source_event_id") == sourceId &&
+                row.optString("target_key") == scope) continue
+            next.put(row)
+        }
+        val diagnosis = event("recall_diagnosis","",source.optString("dialogue_id"),source.optString("line_id"))
+            .put("source_event_id",sourceId).put("target_key",scope)
+            .put("target_type",target?.type.orEmpty())
+            .put("expected",target?.expected.orEmpty()).put("observed",target?.observed.orEmpty())
+            .put("tags",JSONArray(RecallCauses.labels.keys.filter { it in tags }))
+            .put("self_reported",true)
+        next.put(diagnosis)
+        root.put("events",next)
+        changedRecall()
+    }
+
     @Synchronized fun reviewableEvents(): List<JSONObject> {
         val list = root.optJSONArray("events") ?: return emptyList()
         return (0 until list.length())
             .map { list.getJSONObject(it) }
-            .filter { !it.optBoolean("deleted") && it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review") }
+            .filter { !it.optBoolean("deleted") && it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review", "recall_diagnosis") }
             .map { JSONObject(it.toString()) }
     }
 
@@ -452,13 +496,13 @@ internal class ListeningStore(
         for (i in 0 until entries.length()) {
             val item = entries.getJSONObject(i)
             if (item.optString("id") == eventId &&
-                item.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review")
+                item.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review", "recall_diagnosis")
             ) ids.add(eventId)
         }
         if (ids.isEmpty()) return
         for (i in 0 until entries.length()) {
             val item = entries.getJSONObject(i)
-            if (item.optString("type") == "recall_insight" &&
+            if (item.optString("type") in setOf("recall_insight","recall_diagnosis") &&
                 item.optString("source_event_id") in ids
             ) ids.add(item.optString("id"))
         }
@@ -531,7 +575,7 @@ internal class ListeningStore(
             .filter {
                 it.optBoolean("deleted") &&
                     it.optBoolean("synced") &&
-                    it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review")
+                    it.optString("type") in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "practical_review", "recall_diagnosis")
             }.map { JSONObject(it.toString()) }
     }
 
@@ -554,7 +598,7 @@ internal class ListeningStore(
         for (raw in remote.take(15_000)) {
             val id = raw.optString("id")
             if (id.isBlank() || id in ids ||
-                raw.optString("type") !in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "recall_retention", "practical_review")
+                raw.optString("type") !in setOf("recall_checked", "recall_insight", "raw_note", "knowledge_review", "recall_retention", "practical_review", "recall_diagnosis")
             ) continue
             list.put(
                 JSONObject(raw.toString())
@@ -1135,7 +1179,7 @@ internal class ListeningStore(
         line: ListeningLine,
         answer: String,
         recognitionCorrection: Boolean,
-    ) {
+    ): String {
         val before = recallProgress(pack, line)
         val result = ListeningRecallCheck.compare(line.en, answer, pack.kind == SITCOM_PACK_KIND)
         val after = before.check(answer.take(1000), result, recognitionCorrection)
@@ -1161,11 +1205,12 @@ internal class ListeningStore(
                     it.optString("dialogue_id") == pack.id && it.optString("line_id") == line.id
             }
         // Do not increment progress or allocate an upload event for another click on the same wrong answer.
-        if (before.attempts > 0 && previous != null && sameRapidFailure(previous, candidate)) return
+        if (before.attempts > 0 && previous != null && sameRapidFailure(previous, candidate)) return previous.getString("id")
         putRecall(pack, line, after)
         if (after.passed && !before.passed) initializeRetestIfNeeded(pack, line)
         events.put(candidate)
         changedRecall()
+        return candidate.getString("id")
     }
 
     private fun putRecall(

@@ -41,6 +41,7 @@ internal data class WeaknessExample(
 internal data class WeaknessEvidence(
     val id: String, val date: String, val reference: String, val answer: String,
     val lineKey: String, val inferredReference: Boolean,
+    val causes: Set<String> = emptySet(),
 )
 internal data class WeaknessItem(
     val key: WeaknessKey,
@@ -89,6 +90,7 @@ internal object WeaknessIndex {
         }
         val evidence = LinkedHashMap<WeaknessKey, MutableList<WeaknessEvidence>>()
         val active = events.filter { !it.optBoolean("deleted") }.distinctBy { it.optString("id") }
+        val diagnosis = RecallCauses.latest(active)
         val attempts = active.filter { it.optString("type") == "recall_checked" }
             .sortedBy { eventMillis(it.optString("created_at")) }
         val prior = HashMap<String, JSONObject>()
@@ -106,9 +108,11 @@ internal object WeaknessIndex {
             val line = byLine[lineKey]
             val reference = savedRef.ifBlank { line?.line?.en.orEmpty() }
             if (reference.isBlank()) { missing++; continue }
-            val keys = differences(reference, answer, line?.pack?.kind == SITCOM_PACK_KIND)
+            val scopes = diagnosis[event.optString("id")].orEmpty()
+            val keys = if(answer.isBlank()) listOf(WeaknessKey("sentence",ListeningRecallCheck.answerKey(reference),""))
+                else differences(reference, answer, line?.pack?.kind == SITCOM_PACK_KIND)
             if (keys.isEmpty()) continue
-            if (previous != null && !previous.optBoolean("passed") &&
+            if (scopes.values.none { it.isNotEmpty() } && previous != null && !previous.optBoolean("passed") &&
                 previous.optString("review_label").isBlank() && !previous.optBoolean("recognition_correction") &&
                 previous.optInt("hint_level") == event.optInt("hint_level") &&
                 ListeningRecallCheck.answerKey(previous.optString("checked_input")) ==
@@ -117,9 +121,11 @@ internal object WeaknessIndex {
             ) continue
             val proof = WeaknessEvidence(event.optString("id"), event.optString("created_at"), reference,
                 answer, lineKey, savedRef.isBlank())
-            for (key in keys) evidence.getOrPut(key) { ArrayList() }.add(proof)
+            for (key in keys) evidence.getOrPut(key) { ArrayList() }.add(
+                proof.copy(causes=RecallCauses.combined(scopes,key.id)))
             if (keys.size > 1) evidence.getOrPut(WeaknessKey("sentence",
-                ListeningRecallCheck.answerKey(reference), ListeningRecallCheck.answerKey(answer))) { ArrayList() }.add(proof)
+                ListeningRecallCheck.answerKey(reference), ListeningRecallCheck.answerKey(answer))) { ArrayList() }.add(
+                    proof.copy(causes=RecallCauses.combined(scopes)))
         }
         // Curated records without an automatic event are kept as independent evidence.
         val seenIds = active.map { it.optString("id") }.toSet()

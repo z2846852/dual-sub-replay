@@ -412,6 +412,10 @@ internal fun ListeningScreen(
                                     onCheck = { answer, correction ->
                                         store.checkRecall(pack, pack.lines[recallIndex], answer, correction)
                                     },
+                                    existingAttemptId = store.latestRecallAttemptId(pack,pack.lines[recallIndex],
+                                        progress[recallIndex].lastAnswer),
+                                    causeScopes = remember(state.recallRevision) { store.recallCauseScopes() },
+                                    onSetCauses = store::setRecallCauses,
                                     onHint = { level ->
                                         store.setRecallHint(pack, pack.lines[recallIndex], level)
                                     },
@@ -1209,6 +1213,8 @@ internal fun ListeningScreen(
             statusMessage = message,
             busy = busy,
             onBookmark = store::toggleBookmarkedError,
+            causeScopes = remember(state.recallRevision) { store.recallCauseScopes() },
+            onSetCauses = store::setRecallCauses,
             onTypo = store::toggleTypoLabel,
             onDelete = { id ->
                 store.deleteReviewRecord(id)

@@ -114,6 +114,8 @@ internal fun ListeningWeaknessDialog(
                             detail.evidence.size.toString() + " 条错误证据 · " +
                                 detail.evidence.map { it.date.take(10) }.distinct().size + " 天")
                         Text(if (detail.due) "待复习" else "已安排下次复习")
+                        val causes = detail.evidence.flatMap { it.causes }.toSet()
+                        if(causes.isNotEmpty()) Text("自评原因："+RecallCauses.display(causes),style=MaterialTheme.typography.bodySmall)
                         if (detail.note.isNotBlank()) Text(detail.note)
                         if (detail.key.type in setOf("replace","missing","extra","sentence"))
                             Text("文本差异不等同于听辨或发音原因。", style = MaterialTheme.typography.bodySmall)
@@ -122,7 +124,9 @@ internal fun ListeningWeaknessDialog(
                         HorizontalDivider()
                         Text(row.date.take(16).replace("T", " "), style = MaterialTheme.typography.labelSmall)
                         Text(row.reference)
-                        Text(row.answer, color = MaterialTheme.colorScheme.error)
+                        Text(row.answer.ifBlank { "（未复述）" }, color = MaterialTheme.colorScheme.error)
+                        if(row.causes.isNotEmpty()) Text("自评："+RecallCauses.display(row.causes),
+                            color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelSmall)
                         if (row.inferredReference) Text("旧记录：原句取自当前语料", style = MaterialTheme.typography.labelSmall)
                     }
                     item { Text("关联语料", style = MaterialTheme.typography.titleSmall) }
