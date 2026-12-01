@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ListeningWeaknessDialog(
     library: WeaknessLibrary,
+    initialTab: String = "全部",
+    initialFocusId: String? = null,
     materials: List<ListeningPack>,
     busy: Boolean,
     syncStatus: String,
@@ -37,9 +39,9 @@ internal fun ListeningWeaknessDialog(
     onOpenMaterial: (ListeningPack) -> Unit,
     onClose: () -> Unit,
 ) {
-    var tab by remember { mutableStateOf("全部") }
+    var tab by remember(initialTab) { mutableStateOf(initialTab) }
     var query by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember(initialFocusId) { mutableStateOf(initialFocusId) }
     var exercise by remember { mutableStateOf<WeaknessItem?>(null) }
     var example by remember { mutableStateOf<WeaknessExample?>(null) }
     var answer by remember { mutableStateOf("") }

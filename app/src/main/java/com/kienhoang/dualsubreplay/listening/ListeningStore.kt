@@ -287,6 +287,56 @@ internal class ListeningStore(
             .map(::remoteEvent)
     }
 
+    @Synchronized fun noteHistoryRefresh(count: Int) {
+        root.put("last_history_sync_ms", System.currentTimeMillis())
+        root.put("last_history_fetch_count", count)
+        changedRecall()
+    }
+
+    @Synchronized fun overview(): EnglishOverviewData {
+        val snap = snapshot()
+        val list = root.optJSONArray("events") ?: JSONArray()
+        val events = (0 until list.length()).map { list.getJSONObject(it) }
+            .filter { !it.optBoolean("deleted") }.distinctBy { it.optString("id") }
+        val library = WeaknessIndex.build(events, snap.packs, root.optJSONArray("ai_weaknesses") ?: JSONArray())
+        val active = activePersonalMaterials()
+        val zone = ZoneId.of("Asia/Shanghai")
+        val today = LocalDate.now(zone)
+        val days = OverviewStats.daily(events, today, 30)
+        val current = days.last()
+        val due = library.items.filter { it.due && it.reviewable }
+        val retestDue = dueRetests().size
+        val doneWeakness = current.weaknessIds.size
+        val doneRetests = current.retestIds.size
+        return EnglishOverviewData(
+            today = today.toString(),
+            days = days,
+            pendingUploads = events.count { !it.optBoolean("synced") },
+            pendingDeletes = pendingDeletions().size,
+            syncedRecords = events.count { it.optBoolean("synced") },
+            cachedPacks = snap.packs.size,
+            cachedLines = snap.packs.sumOf { it.lines.size },
+            manifestPacks = root.optInt("manifest_pack_count", -1),
+            manifestLines = root.optInt("manifest_line_count", -1),
+            lastContentSync = root.optLong("last_content_sync_ms"),
+            lastHistorySync = root.optLong("last_history_sync_ms"),
+            historyFetchCount = root.optInt("last_history_fetch_count", -1),
+            rawNotes = library.rawNotes.size,
+            observedWeaknesses = library.items.count { !it.suggested },
+            candidates = library.items.count { it.suggested },
+            dueWeakness = due.size,
+            doneWeakness = doneWeakness,
+            dueRetests = retestDue,
+            doneRetests = doneRetests,
+            dueVocabulary = snap.due,
+            savedVocabulary = snap.saved,
+            topWeaknesses = library.items.filter { !it.suggested }.sortedByDescending { it.evidence.size }.take(5),
+            materials = active.map { pack ->
+                OverviewMaterial(pack, pack.lines.count { recallProgress(pack, it).passed })
+            },
+        )
+    }
+
     @Synchronized fun weaknessLibrary(): WeaknessLibrary {
         val list = root.optJSONArray("events") ?: JSONArray()
         return WeaknessIndex.build((0 until list.length()).map { list.getJSONObject(it) },
@@ -301,6 +351,9 @@ internal class ListeningStore(
 
     @Synchronized fun putManifestPacks(packs: List<ListeningPack>, findings: JSONArray) {
         require(packs.isNotEmpty() && packs.map { it.id }.distinct().size == packs.size)
+        root.put("manifest_pack_count", packs.size)
+        root.put("manifest_line_count", packs.sumOf { it.lines.size })
+        root.put("last_content_sync_ms", System.currentTimeMillis())
         root.put("personal_active_ids", JSONArray(packs.filter { it.kind in PERSONAL_MATERIAL_KINDS }.map { it.id }))
         root.put("ai_weaknesses", findings)
         root.put("recall_revision", root.optInt("recall_revision") + 1)

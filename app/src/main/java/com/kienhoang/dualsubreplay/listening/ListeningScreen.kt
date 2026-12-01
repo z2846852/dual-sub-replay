@@ -79,6 +79,7 @@ internal fun ListeningScreen(
     github: ListeningGitHub,
     vocabulary: VocabularyRepository,
     startInRecall: Boolean = false,
+    startInOverview: Boolean = false,
     onClose: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -145,6 +146,25 @@ internal fun ListeningScreen(
     var rawEditor by remember { mutableStateOf<ListeningReflectionRequest?>(null) }
     var delayedReviewOpen by remember { mutableStateOf(false) }
     var weaknessOpen by remember { mutableStateOf(false) }
+    var overviewOpen by remember { mutableStateOf(startInOverview) }
+    var weaknessInitialTab by remember { mutableStateOf("全部") }
+    var weaknessFocusId by remember { mutableStateOf<String?>(null) }
+    fun openWeakness(tab: String = "全部", focusId: String? = null) {
+        weaknessInitialTab = tab
+        weaknessFocusId = focusId
+        weaknessOpen = true
+    }
+    fun openPractice(target: ListeningPack? = pack) {
+        overviewOpen = false
+        if (target != null) {
+            sitcomMode = target.kind == SITCOM_PACK_KIND
+            currentId = target.id
+            recallMode = true
+            recallIndex = store.recallPosition(target)
+            store.markPackUsed(target)
+            ListeningPlayback.start(ctx, target, recallIndex, oneShot = true)
+        }
+    }
 
     // Opening via the top shortcut starts the saved sentence directly. The side-menu item
     // retains its current continuous-listening entry point. Never auto-restart after paging.
@@ -170,7 +190,41 @@ internal fun ListeningScreen(
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
-            Scaffold(topBar = {
+            if (overviewOpen) {
+                EnglishOverviewScreen(
+                    store = store,
+                    state = state,
+                    syncStatus = if (message.isNotBlank()) message else status,
+                    connected = connected,
+                    busy = busy,
+                    onClose = onClose,
+                    onRefresh = {
+                        if (connected && !busy) {
+                            busy = true
+                            message = ""
+                            scope.launch {
+                                try {
+                                    val contentResult = github.refreshContentNow()
+                                    val historyResult = github.refreshCloudReviewHistory()
+                                    message = contentResult + "；" + historyResult
+                                } finally { busy = false }
+                            }
+                        } else if (!connected) {
+                            overviewOpen = false
+                            showSettings = true
+                        }
+                    },
+                    onPractice = { openPractice() },
+                    onWeakness = { tab, focus -> openWeakness(tab, focus) },
+                    onRetest = { delayedReviewOpen = true },
+                    onAudit = {
+                        focusedReviewLine = null
+                        showUploadReview = true
+                    },
+                    onMaterial = { openPractice(it) },
+                    onVocabulary = { overviewOpen = false; reviewMode = true },
+                )
+            } else Scaffold(topBar = {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -178,7 +232,8 @@ internal fun ListeningScreen(
                 ) {
                     Icon(Icons.Default.Headphones, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text("听力训练", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { weaknessOpen = true }) { Text("弱点库") }
+                    TextButton(onClick = { ListeningPlayback.stop(ctx); overviewOpen = true }) { Text("English") }
+                    TextButton(onClick = { openWeakness() }) { Text("弱点库") }
                     TextButton(onClick = { showSettings = !showSettings }) { Text("设置") }
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "返回 YouTube") }
                 }
@@ -1008,6 +1063,8 @@ internal fun ListeningScreen(
                 confirmButton = { TextButton(onClick = { weaknessOpen = false }) { Text("关闭") } })
         } else ListeningWeaknessDialog(
             library = readyLibrary,
+            initialTab = weaknessInitialTab,
+            initialFocusId = weaknessFocusId,
             materials = state.packs.filter { it.id in activePersonalIds },
             busy = busy,
             syncStatus = message,
@@ -1026,12 +1083,7 @@ internal fun ListeningScreen(
             onReview = store::recordWeaknessReview,
             onOpenMaterial = { target ->
                 weaknessOpen = false
-                sitcomMode = false
-                currentId = target.id
-                recallMode = true
-                recallIndex = store.recallPosition(target)
-                store.markPackUsed(target)
-                ListeningPlayback.start(ctx, target, recallIndex, oneShot = true)
+                openPractice(target)
             },
             onClose = { weaknessOpen = false },
         )

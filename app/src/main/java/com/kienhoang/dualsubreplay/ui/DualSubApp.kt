@@ -154,6 +154,7 @@ fun DualSubApp(
     }
     var showListening by remember { mutableStateOf(false) }
     var listeningFromShortcut by remember { mutableStateOf(false) }
+    var listeningFromOverview by remember { mutableStateOf(false) }
     var showTranslate by remember { mutableStateOf(false) }
     val webController = rememberYouTubeWebController()
     val pronouncer = rememberWordPronouncer()
@@ -244,12 +245,21 @@ fun DualSubApp(
                         viewModel.selectLearningWord(null)
                         webController.pause()
                         listeningFromShortcut = false
+                        listeningFromOverview = false
                         showListening = true
                     },
                     onListeningPractice = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
                         listeningFromShortcut = true
+                        listeningFromOverview = false
+                        showListening = true
+                    },
+                    onEnglishOverview = {
+                        viewModel.selectLearningWord(null)
+                        webController.pause()
+                        listeningFromShortcut = false
+                        listeningFromOverview = true
                         showListening = true
                     },
                     onTranslate = {
@@ -351,6 +361,7 @@ fun DualSubApp(
                 github = listeningGitHub,
                 vocabulary = viewModel.vocabulary,
                 startInRecall = listeningFromShortcut,
+                startInOverview = listeningFromOverview,
                 onClose = { showListening = false },
             )
         }
@@ -446,6 +457,7 @@ private fun DualSubExperience(
     onVocabulary: () -> Unit,
     onListening: () -> Unit,
     onListeningPractice: () -> Unit,
+    onEnglishOverview: () -> Unit,
     onTranslate: () -> Unit,
     onProgress: () -> Unit,
     onAutoPronounceChange: (Boolean) -> Unit,
@@ -598,37 +610,44 @@ private fun DualSubExperience(
                 Row(Modifier.fillMaxWidth().statusBarsPadding(), verticalAlignment = Alignment.CenterVertically) {
                     menuButton()
                     if (!tvLayout) {
-                        TextButton(
-                            onClick = onListeningPractice,
-                            modifier = Modifier.height(40.dp).testTag("quick_listening_recall"),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Icon(Icons.Default.Headphones, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("听力练习", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(
-                            onClick = onTranslate,
-                            modifier = Modifier.height(40.dp).testTag("quick_bilingual_translate"),
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                        ) {
-                            Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("快速翻译", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            TextButton(
+                                onClick = onListeningPractice,
+                                modifier = Modifier.weight(1f).height(40.dp).testTag("quick_listening_recall"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp),
+                                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                            ) { Text("练习", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                            TextButton(
+                                onClick = onTranslate,
+                                modifier = Modifier.weight(1f).height(40.dp).testTag("quick_bilingual_translate"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp),
+                                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                            ) { Text("翻译", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                            TextButton(
+                                onClick = onEnglishOverview,
+                                modifier = Modifier.weight(1.35f).height(40.dp).testTag("quick_english_overview"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp),
+                                colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                ),
+                            ) { Text("English", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                         }
                     }
-                    Spacer(Modifier.weight(1f))
+                    if (tvLayout) Spacer(Modifier.weight(1f))
+                    else Spacer(Modifier.width(3.dp))
                     // Translation problems show here instead of interrupting the video: in the
                     // assistant panel when the assistant is on, otherwise in their own icon.
                     val tryGoogleAgain = LocalTranslationEngineActions.current?.tryGoogleAgain ?: {}

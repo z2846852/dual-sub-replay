@@ -464,6 +464,7 @@ internal class ListeningGitHub(
                         }
                     }
                     store.importCloudReviewHistory(attempts)
+                    store.noteHistoryRefresh(attempts.size)
                     val msg = "已加载 " + attempts.size + " 条云端历史，可逐条审查、删除或收藏"
                     _status.value = msg
                     msg
