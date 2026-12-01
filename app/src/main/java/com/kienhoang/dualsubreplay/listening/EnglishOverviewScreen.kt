@@ -185,6 +185,15 @@ internal fun EnglishOverviewScreen(
                     Text("首次无提示正确率 / 日（空白 = 无样本）", style = MaterialTheme.typography.labelMedium)
                     TrendBars(days.map { it.accuracy }, days.map { it.date }, fixedMax = 100)
                     Text("区间正确率按样本加权；不将重复核对、提示后通过计为首次独立通过。", style = MaterialTheme.typography.labelSmall)
+                    val activity = practical.days.takeLast(period)
+                    Text("词汇练习 / 日（自评）", style = MaterialTheme.typography.labelMedium)
+                    TrendBars(activity.map { it.words },activity.map { it.date },fixedMax = null)
+                    Text("听懂意思练习 / 日",style = MaterialTheme.typography.labelMedium)
+                    TrendBars(activity.map { it.listening },activity.map { it.date },fixedMax = null)
+                    Text("阅读练习 / 日",style = MaterialTheme.typography.labelMedium)
+                    TrendBars(activity.map { it.reading },activity.map { it.date },fixedMax = null)
+                    Text("口语 Raw / 日（篇数，不代表流利度）",style = MaterialTheme.typography.labelMedium)
+                    TrendBars(activity.map { it.raw },activity.map { it.date },fixedMax = null)
                 }
             }
             item {

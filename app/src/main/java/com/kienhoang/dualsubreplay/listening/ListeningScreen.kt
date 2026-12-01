@@ -1068,10 +1068,15 @@ internal fun ListeningScreen(
             syncStatus = message,
             onClose = { ListeningPlayback.stop(ctx); practicalModule = null },
             onPlay = { text ->
-                val practice = ListeningPack("practical-voice","实用英语","A2",
-                    listOf(ListeningLine("line","A",text,"")))
-                ListeningPlayback.start(ctx,practice,0,oneShot = true)
+                val chunks = practicalAudioChunks(text)
+                if (chunks.isNotEmpty()) {
+                    val practice = ListeningPack("practical-" + practicalDigest(text).take(16),"实用英语","A2",
+                        chunks.mapIndexed { i,chunk -> ListeningLine("line-" + i,"A",chunk,"") })
+                    ListeningPlayback.start(ctx,practice,0,oneShot = chunks.size == 1)
+                }
             },
+            onTryLocal = { ListeningPlayback.tryLocal(ctx) },
+            playback = playback,
             onReview = store::recordPracticalReview,
             onSaveRaw = store::addSpeakingRaw,
             onUploadRaw = { ids ->

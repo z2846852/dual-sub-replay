@@ -41,7 +41,7 @@ import java.time.ZoneId
 @Composable
 internal fun PracticalModuleScreen(
     module: String, snapshot: PracticalSnapshot, busy: Boolean, connected: Boolean, syncStatus: String,
-    onClose: () -> Unit, onPlay: (String) -> Unit,
+    onClose: () -> Unit, onPlay: (String) -> Unit, onTryLocal: () -> Unit, playback: ListeningPlaybackState,
     onReview: (String,String,Boolean) -> Unit, onSaveRaw: (PracticalTopic?,String) -> Boolean,
     onUploadRaw: (Set<String>) -> Unit, onSync: () -> Unit,
     onExistingWords: () -> Unit, onRecall: () -> Unit, onWeakness: () -> Unit, onRetest: () -> Unit,
@@ -63,10 +63,14 @@ internal fun PracticalModuleScreen(
             }) { inner ->
                 Column(Modifier.fillMaxSize().padding(inner).padding(horizontal = 12.dp).imePadding()) {
                     if (syncStatus.isNotBlank()) Text(syncStatus, style = MaterialTheme.typography.labelSmall)
+                    if (playback.error != null && playback.packId?.startsWith("practical-") == true) {
+                        Text(playback.error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = onTryLocal) { Text("使用本机语音重试") }
+                    }
                     when (module) {
-                        "vocabulary" -> PracticalVocabulary(snapshot,onPlay,onReview,onExistingWords)
-                        "reading" -> PracticalComprehension(snapshot,false,onPlay,onReview)
-                        "listening" -> PracticalComprehension(snapshot,true,onPlay,onReview,onRecall,onWeakness,onRetest)
+                        "vocabulary" -> PracticalVocabulary(snapshot,onPlay,onReview,onExistingWords,playback)
+                        "reading" -> PracticalComprehension(snapshot,false,onPlay,onReview,playback)
+                        "listening" -> PracticalComprehension(snapshot,true,onPlay,onReview,playback,onRecall,onWeakness,onRetest)
                         else -> SpeakingRaw(snapshot,busy,connected,onSaveRaw,onUploadRaw)
                     }
                 }
@@ -77,7 +81,7 @@ internal fun PracticalModuleScreen(
 
 @Composable
 private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
-    onReview: (String,String,Boolean)->Unit,onExistingWords: ()->Unit) {
+    onReview: (String,String,Boolean)->Unit,onExistingWords: ()->Unit,playback: ListeningPlaybackState) {
     var mode by remember { mutableStateOf("meaning") }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<PracticalWord?>(null) }
@@ -121,11 +125,12 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
                             OutlinedButton(onClick={onReview(word.id,mode,false); selected=null}) { Text("没掌握") }
                             Button(onClick={onReview(word.id,mode,true); selected=null}) { Text("掌握（自评）") }
                         }
-                    } else Button(enabled=mode!="audio" || played,onClick={revealed=true}) { Text("显示答案") }
+                    } else Button(enabled=mode!="audio" || (played && !playback.playing && playback.error==null),onClick={revealed=true}) { Text("显示答案") }
                     TextButton(onClick={selected=null}) { Text("跳过，不计成绩") }
                 }
             }
         }
+        if (word == null) {
         item {
             OutlinedTextField(value=query,onValueChange={query=it.take(100)},label={Text("搜索词组、含义、场景")},
                 singleLine=true,modifier=Modifier.fillMaxWidth())
@@ -142,12 +147,13 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
             }
             HorizontalDivider()
         }
+        }
     }
 }
 
 @Composable
 private fun PracticalComprehension(s: PracticalSnapshot,audio: Boolean,onPlay: (String)->Unit,
-    onReview: (String,String,Boolean)->Unit,onRecall: (() -> Unit)? = null,
+    onReview: (String,String,Boolean)->Unit,playback: ListeningPlaybackState,onRecall: (() -> Unit)? = null,
     onWeakness: (() -> Unit)? = null,onRetest: (() -> Unit)? = null) {
     val mode=if(audio) "meaning_listening" else "reading"
     var selected by remember { mutableStateOf<PracticalReading?>(null) }
@@ -170,7 +176,7 @@ private fun PracticalComprehension(s: PracticalSnapshot,audio: Boolean,onPlay: (
                     Text(passage.title,style=MaterialTheme.typography.titleMedium)
                     if(audio) Button(onClick={onPlay(passage.text); played=true}) { Text("播放 / 重听") }
                     if(!audio || result!=null) Text(passage.text)
-                    if(!audio || played) {
+                    if(!audio || (played && !playback.playing && playback.error == null) || result != null) {
                         Text(passage.question,style=MaterialTheme.typography.titleSmall)
                         passage.options.forEachIndexed { index,option ->
                             OutlinedButton(enabled=result==null,onClick={
@@ -209,8 +215,12 @@ private fun SpeakingRaw(s: PracticalSnapshot,busy: Boolean,connected: Boolean,
     val prefs=remember(context) { context.getSharedPreferences("speaking_raw_draft",android.content.Context.MODE_PRIVATE) }
     val topics=s.content.topics
     val dailyId=topics.getOrNull((LocalDate.now(ZoneId.of("Asia/Shanghai")).toEpochDay()%topics.size.coerceAtLeast(1)).toInt())?.id.orEmpty()
-    var topicId by remember { mutableStateOf(prefs.getString("topic",dailyId).orEmpty()) }
+    val day = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
     var draft by remember { mutableStateOf(prefs.getString("draft","").orEmpty()) }
+    var topicId by remember(dailyId) { mutableStateOf(
+        if (draft.isNotBlank() || prefs.getString("topic_day","") == day) prefs.getString("topic",dailyId).orEmpty()
+        else dailyId
+    ) }
     var topicPicker by remember { mutableStateOf(false) }
     var detailId by remember { mutableStateOf<String?>(null) }
     var uploadConfirm by remember { mutableStateOf<Set<String>?>(null) }
@@ -220,7 +230,7 @@ private fun SpeakingRaw(s: PracticalSnapshot,busy: Boolean,connected: Boolean,
     val reviewed=s.raw.count { s.feedbackFor(it)!=null }
     fun pick(t: PracticalTopic?) {
         topicId=t?.id.orEmpty()
-        prefs.edit().putString("topic",topicId).apply()
+        prefs.edit().putString("topic",topicId).putString("topic_day",day).apply()
         topicPicker=false
     }
     LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp),modifier=Modifier.testTag("speaking_raw_inbox")) {
@@ -241,7 +251,7 @@ private fun SpeakingRaw(s: PracticalSnapshot,busy: Boolean,connected: Boolean,
         }
         item {
             Text("使用手机键盘的语音输入，说出你想表达的内容。原样保存，不实时纠错。")
-            OutlinedTextField(value=draft,onValueChange={draft=it; prefs.edit().putString("draft",it).apply()},
+            OutlinedTextField(value=draft,onValueChange={draft=it; prefs.edit().putString("draft",it).putString("topic",topicId).putString("topic_day",day).apply()},
                 label={Text("口语转写原文")},modifier=Modifier.fillMaxWidth().heightIn(min=130.dp).testTag("speaking_raw_input"),
                 minLines=5,maxLines=12,isError=draft.length>5000)
             Text(draft.length.toString()+"/5000 字符 · 草稿本地保存；超长请分段。",style=MaterialTheme.typography.labelSmall)

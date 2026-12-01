@@ -77,15 +77,39 @@ internal fun practicalDigest(text: String): String =
         .joinToString("") { "%02x".format(it.toInt() and 255) }
 internal data class PracticalProgress(val id: String, val mode: String, val memory: Fsrs6.Memory,
     val passed: Boolean)
+internal data class PracticalDay(val date: String, val words: Int, val reading: Int, val listening: Int, val raw: Int)
 internal data class PracticalSnapshot(val content: PracticalContent, val raw: List<JSONObject>,
     val feedback: List<SpeakingFeedback>, val progress: List<PracticalProgress>,
-    val todayReviews: Map<String,Int>, val todayRaw: Int) {
+    val todayReviews: Map<String,Int>, val todayRaw: Int, val days: List<PracticalDay>) {
     fun state(id: String, mode: String): PracticalProgress? = progress.firstOrNull { it.id == id && it.mode == mode }
     fun due(id: String, mode: String): Boolean = state(id,mode)?.memory?.dueAt?.let { it <= System.currentTimeMillis() } ?: true
     fun feedbackFor(note: JSONObject): SpeakingFeedback? = feedback.firstOrNull { it.matches(note) }
     val dueWords: Int get() = content.words.count { word -> listOf("meaning","audio","active").any { due(word.id,it) } }
 }
+internal fun practicalAudioChunks(text: String): List<String> {
+    // Keep every character of the passage, and each TTS request below the web voice limit.
+    val result = ArrayList<String>()
+    var rest = text.trim()
+    while (rest.length > 180) {
+        val cut = rest.lastIndexOf(' ', 180).takeIf { it > 0 } ?: 180
+        result.add(rest.substring(0,cut))
+        rest = rest.substring(cut).trimStart()
+    }
+    if (rest.isNotBlank()) result.add(rest)
+    return result
+}
 internal object PracticalStats {
+    fun daily(events: List<JSONObject>, today: java.time.LocalDate): List<PracticalDay> {
+        val grouped = events.filter { !it.optBoolean("deleted") }.distinctBy { it.optString("id") }
+            .groupBy { OverviewStats.dateOf(it.optString("created_at")) }
+        return (29 downTo 0).map { offset ->
+            val day = today.minusDays(offset.toLong()).toString()
+            val rows = grouped[day].orEmpty()
+            fun count(skill: String) = rows.filter { it.optString("type") == "practical_review" && it.optString("skill") == skill }
+                .map { it.optString("item_id") + "/" + it.optString("mode") }.distinct().size
+            PracticalDay(day,count("vocabulary"),count("reading"),count("listening"),rows.count { it.optString("type") == "raw_note" })
+        }
+    }
     fun progress(events: List<JSONObject>): List<PracticalProgress> =
         events.filter { !it.optBoolean("deleted") && it.optString("type") == "practical_review" }
             .distinctBy { it.optString("id") }

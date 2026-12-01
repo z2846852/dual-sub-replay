@@ -338,8 +338,8 @@ internal class ListeningStore(
     }
 
     @Synchronized fun practicalSnapshot(): PracticalSnapshot {
-        val catalog = root.optJSONObject("practical_content")?.let(PracticalContent::parse) ?: PracticalContent.empty
-        val reports = root.optJSONObject("speaking_feedback")?.let(SpeakingFeedback::parse).orEmpty()
+        val catalog = root.optJSONObject("practical_content")?.let { PracticalContent.parse(it) } ?: PracticalContent.empty
+        val reports = root.optJSONObject("speaking_feedback")?.let { SpeakingFeedback.parse(it) }.orEmpty()
         val array = root.optJSONArray("events") ?: JSONArray()
         val events = (0 until array.length()).map { array.getJSONObject(it) }
             .filter { !it.optBoolean("deleted") }.distinctBy { it.optString("id") }
@@ -352,7 +352,7 @@ internal class ListeningStore(
                 rows.map { it.optString("item_id") + "/" + it.optString("mode") }.distinct().size
             }
         return PracticalSnapshot(catalog,raw,reports,PracticalStats.progress(events),counts,
-            todays.count { it.optString("type") == "raw_note" })
+            todays.count { it.optString("type") == "raw_note" }, PracticalStats.daily(events,LocalDate.parse(today)))
     }
 
     @Synchronized fun putPracticalContent(catalog: JSONObject?, reviews: JSONObject?) {
