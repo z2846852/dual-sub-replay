@@ -48,7 +48,7 @@ internal fun ListeningWeaknessDialog(
     var answer by remember { mutableStateOf("") }
     var result by remember { mutableStateOf<Boolean?>(null) }
     var played by remember { mutableStateOf(false) }
-    val due = library.items.filter { it.due && it.reviewable }
+    val due = library.items.filter { it.due && !it.inputOnly && AdaptivePlanner.weaknessTasks(it).isNotEmpty() }
     fun begin(item: WeaknessItem) {
         exercise = item
         example = if (item.key.type == "expression") null
@@ -208,7 +208,7 @@ internal fun ListeningWeaknessDialog(
         },
         confirmButton = {
             val next = due.firstOrNull()
-            Button(enabled = next != null, onClick = { next?.let { begin(it) } }) { Text("复习到期弱点") }
+            Button(enabled = next != null, onClick = { next?.let(onSpecialized) }) { Text("复习到期弱点") }
         },
         dismissButton = {
             Row {

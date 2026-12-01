@@ -46,7 +46,7 @@ internal fun AdaptiveTrainingScreen(
                     val options=remember { task.options.shuffled() }
                     val audioId="practical-"+practicalDigest(task.audio).take(16)
                     val audioReady=task.audio.isBlank() || (requested && playback.packId==audioId &&
-                        !playback.playing && !playback.paused && playback.error==null)
+                        playback.finished && !playback.playing && playback.error==null)
                     fun next(pass:Boolean?) {
                         if(submitted) return
                         submitted=true

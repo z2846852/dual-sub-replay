@@ -355,7 +355,16 @@ internal class ListeningStore(
             }
         val library = WeaknessIndex.build(events,snapshot().packs,root.optJSONArray("ai_weaknesses") ?: JSONArray())
         val unified = catalog.copy(words=UnifiedVocabulary.build(catalog.words,events,reports,library))
-        return PracticalSnapshot(unified,raw,reports,PracticalStats.progress(events),counts,
+        val progress = PracticalStats.progress(events).toMutableList()
+        // Legacy audio cards only measured whether the sound was recognized. Carry their due
+        // dates into the unresolved collection entry, not into a confirmed meaning or active skill.
+        val oldMemory = root.optJSONObject("memory")
+        for (word in unified.words.filter { it.id.startsWith("local-") && it.meaning.isBlank() }) {
+            if(progress.any { it.id==word.id && it.mode=="audio" }) continue
+            val old = memoryFromJson(oldMemory?.optJSONObject(word.phrase.lowercase())) ?: continue
+            progress.add(PracticalProgress(word.id,"audio",old,false))
+        }
+        return PracticalSnapshot(unified,raw,reports,progress,counts,
             todays.count { it.optString("type") == "raw_note" }, PracticalStats.daily(events,LocalDate.parse(today)))
     }
 
@@ -388,10 +397,15 @@ internal class ListeningStore(
             else -> error("unsupported practice mode")
         }
         val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
-        events.put(event("practical_review","","practical-" + skill,id)
+        val row=event("practical_review","","practical-" + skill,id)
             .put("skill",skill).put("item_id",id).put("mode",mode)
             .put("grade",if (passed) 3 else 1).put("passed",passed)
-            .put("self_assessed",mode in setOf("meaning","audio","active")))
+            .put("self_assessed",mode in setOf("meaning","audio","active"))
+        if(skill=="vocabulary") {
+            val word=practicalSnapshot().content.words.firstOrNull { it.id==id }
+            if(word!=null) row.put("word",word.phrase).put("meaning",word.meaning).put("reference",word.example)
+        }
+        events.put(row)
         changedRecall()
     }
 

@@ -41,9 +41,9 @@ internal data class EnglishOverviewData(
     val savedVocabulary: Int,
     val topWeaknesses: List<WeaknessItem>,
     val materials: List<OverviewMaterial>,
-    val cause7: CauseDistribution,
-    val cause14: CauseDistribution,
-    val cause30: CauseDistribution,
+    val cause7: CauseDistribution = CauseDistribution(emptyMap(),0,0),
+    val cause14: CauseDistribution = CauseDistribution(emptyMap(),0,0),
+    val cause30: CauseDistribution = CauseDistribution(emptyMap(),0,0),
 )
 internal object OverviewStats {
     fun dateOf(raw: String): String? = runCatching {

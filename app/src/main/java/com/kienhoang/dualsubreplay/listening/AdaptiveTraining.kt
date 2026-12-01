@@ -94,15 +94,19 @@ internal object AdaptivePlanner {
         if("pronunciation" in tags && key.expected.isNotBlank()) add("pronounce","跟读自测",
             "先听，再用手机语音输入或自己跟读；由你判断是否能说清。",key.expected,key.expected,
             detail="不进行声学评分，也不要求拼写。",self=true)
-        if("unknown_meaning" in tags && key.expected.isNotBlank()) add("meaning_context","词义与搭配",
-            "看原句，尝试解释目标词在此处的意思。",key.expected,detail="请结合语境自评；没有译文时可跳过，不猜词义。",
-            context=item.trainingEvidence.firstOrNull()?.reference.orEmpty(),self=true)
+        if("unknown_meaning" in tags && key.expected.isNotBlank()) {
+            val original=item.examples.firstOrNull { it.key in known && it.line.zh.isNotBlank() }
+            if(original!=null) add("meaning_context","词义与搭配",
+                "看原句，尝试解释目标词在此处的意思。",key.expected,detail=original.line.zh,
+                context=original.line.en,exampleKey=original.key,self=true)
+        }
         if("retrieval" in tags || key.type=="expression") {
             if(item.prompt.isNotBlank() && key.expected.isNotBlank()) add("retrieve","主动表达",item.prompt,key.expected,
                 detail="允许同义表达，自评是否能说出意思。",self=true)
         }
-        if(example!=null && key.type!="expression") {
-            val label=if(example.key in known) "原句" else "其他语境"
+        if(example!=null && key.type!="expression" && (tags.isEmpty() ||
+            tags.any { it in setOf("sound_confusion","not_heard","memory") })) {
+            val label=if(example.key in known) "原句" else "其他语境（不保证未见）"
             val memory="memory" in tags
             // One task for the target token if present; otherwise use a meaning self-check, not dictation.
             val token=key.expected.takeIf { it.isNotBlank() && !it.contains(" ") &&

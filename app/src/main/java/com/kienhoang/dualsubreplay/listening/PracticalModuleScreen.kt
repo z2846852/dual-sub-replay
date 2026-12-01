@@ -134,7 +134,7 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
                             OutlinedButton(onClick={onReview(word.id,mode,false); next()}) { Text("没掌握") }
                             Button(onClick={onReview(word.id,mode,true); next()}) { Text("掌握（自评）") }
                         }
-                    } else Button(enabled=mode!="audio" || (played && !playback.playing && playback.error==null),onClick={revealed=true}) { Text("显示答案") }
+                    } else Button(enabled=mode!="audio" || (played && playback.packId=="practical-"+practicalDigest(word.phrase).take(16) && playback.finished && playback.error==null),onClick={revealed=true}) { Text("显示答案") }
                     TextButton(onClick={next()}) { Text("跳过，不计成绩") }
                 }
             }
@@ -185,7 +185,7 @@ private fun PracticalComprehension(s: PracticalSnapshot,audio: Boolean,onPlay: (
                     Text(passage.title,style=MaterialTheme.typography.titleMedium)
                     if(audio) Button(onClick={onPlay(passage.text); played=true}) { Text("播放 / 重听") }
                     if(!audio || result!=null) Text(passage.text)
-                    if(!audio || (played && !playback.playing && playback.error == null) || result != null) {
+                    if(!audio || (played && playback.packId=="practical-"+practicalDigest(passage.text).take(16) && playback.finished && playback.error == null) || result != null) {
                         Text(passage.question,style=MaterialTheme.typography.titleSmall)
                         passage.options.forEachIndexed { index,option ->
                             OutlinedButton(enabled=result==null,onClick={

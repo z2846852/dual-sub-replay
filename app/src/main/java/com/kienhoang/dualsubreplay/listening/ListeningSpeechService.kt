@@ -346,7 +346,15 @@ internal class ListeningSpeechService :
             return
         }
         index++
-        if (index >= (pack?.lines?.size ?: 0)) stopNow() else speakLine()
+        if (index >= (pack?.lines?.size ?: 0)) {
+            running = false
+            cancelCurrentAudio()
+            ListeningPlayback.state.value = ListeningPlayback.state.value.copy(
+                playing = false, paused = false, finished = true,
+            )
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        } else speakLine()
     }
 
     private fun releasePlayer() {
