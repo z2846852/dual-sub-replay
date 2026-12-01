@@ -89,7 +89,7 @@ internal fun CheckForUpdatesRow(onOpen: () -> Unit) {
         )
         Spacer(Modifier.width(12.dp))
         Column {
-            Text(stringResource(R.string.updates_check), style = MaterialTheme.typography.bodyMedium)
+            Text(if (AppUpdater.isPersonalUpdateBuild(context)) "检查并更新" else stringResource(R.string.updates_check), style = MaterialTheme.typography.bodyMedium)
             InstalledVersionHistory()
             if (available != null) {
                 Text(
@@ -226,7 +226,13 @@ private fun DownloadingProgress(current: UpdateState.Downloading) {
         } else {
             stringResource(R.string.updates_download_unknown_size, downloaded, speed)
         }
-    Busy(stringResource(R.string.updates_downloading, current.update.versionName), current.progress ?: -1f, detail)
+    if (AppUpdater.isPersonalUpdateBuild(context)) {
+        val kind = if (current.isDelta) "下载差分包" else "下载完整 APK"
+        val percent = current.progress?.let { " · " + (it.coerceIn(0f, 1f) * 100).toInt() + "%" }.orEmpty()
+        Busy("$kind · ${current.update.versionName}", current.progress ?: -1f, detail + percent)
+    } else {
+        Busy(stringResource(R.string.updates_downloading, current.update.versionName), current.progress ?: -1f, detail)
+    }
 }
 
 @Composable
@@ -344,6 +350,10 @@ private fun Busy(
 @Composable
 internal fun AppUpdateSettingsSection() {
     val context = LocalContext.current
+    if (AppUpdater.isPersonalUpdateBuild(context)) {
+        CheckForUpdatesRow(onOpen = {})
+        return
+    }
     val preferences = remember(context) { context.getSharedPreferences("dual_sub_preferences", 0) }
     var reminders by remember { mutableStateOf(preferences.getBoolean(UPDATE_REMINDERS_PREFERENCE, true)) }
     var auto by remember { mutableStateOf(preferences.getBoolean(APP_AUTO_UPDATE_PREFERENCE, false)) }

@@ -125,6 +125,7 @@ internal sealed interface UpdateState {
         val downloadedBytes: Long = 0L,
         val totalBytes: Long? = null,
         val bytesPerSecond: Long? = null,
+        val isDelta: Boolean = false,
     ) : UpdateState
 
     /** Downloaded and verified, waiting for Install (or for the user to leave the app). */
@@ -391,12 +392,12 @@ internal object AppUpdater {
                 }
                 mutableState.value = UpdateState.Ready(record.update, apk)
                 automatic = !record.asked && autoUpdateEnabled(context)
-                if (record.asked) showAgainOnce(folder, record)
+                if (record.asked && !isPersonalUpdateBuild(context)) showAgainOnce(folder, record)
             }
             part.exists() && System.currentTimeMillis() - part.lastModified() < STALE_PART_MS -> {
                 if (!record.asked) return
                 mutableState.value = UpdateState.Failed(UpdateProblem.INTERRUPTED, record.update)
-                showAgainOnce(folder, record)
+                if (!isPersonalUpdateBuild(context)) showAgainOnce(folder, record)
             }
             else -> clearFolder(folder)
         }
@@ -716,6 +717,7 @@ internal object AppUpdater {
                     progress = sizeBytes.takeIf { it > 0 }?.let { (before.toFloat() / it).coerceAtMost(1f) },
                     downloadedBytes = before,
                     totalBytes = sizeBytes.takeIf { it > 0 },
+                    isDelta = url != update.downloadUrl,
                 )
             try {
                 return downloadTo(update, part, url, sizeBytes)
@@ -768,7 +770,7 @@ internal object AppUpdater {
             val total = body.contentLength().takeIf { it > 0 }?.plus(start) ?: sizeBytes.takeIf { it > 0 }
             if (total != null && total > MAX_UPDATE_BYTES) throw UpdateException(UpdateProblem.WRONG_APP, "The download is too big")
             body.byteStream().use { input ->
-                FileOutputStream(file, resumed).use { output -> copyWithProgress(input, output, digest, update, start, total) }
+                FileOutputStream(file, resumed).use { output -> copyWithProgress(input, output, digest, update, start, total, url != update.downloadUrl) }
             }
         }
         return digest.hex()
@@ -792,6 +794,7 @@ internal object AppUpdater {
         update: AppUpdate,
         start: Long,
         total: Long?,
+        isDelta: Boolean,
     ) {
         var read = start
         var lastReportedBytes = start
@@ -814,6 +817,7 @@ internal object AppUpdater {
                         downloadedBytes = read,
                         totalBytes = total,
                         bytesPerSecond = transferBytesPerSecond(read - lastReportedBytes, elapsedMs),
+                        isDelta = isDelta,
                     )
                 lastReportedBytes = read
                 lastReportedMs = nowMs
@@ -1037,9 +1041,11 @@ internal object AppUpdater {
 
     private fun preferences(context: Context) = context.getSharedPreferences("dual_sub_preferences", 0)
 
-    fun autoUpdateEnabled(context: Context): Boolean = preferences(context).getBoolean(APP_AUTO_UPDATE_PREFERENCE, false)
+    fun isPersonalUpdateBuild(context: Context): Boolean = context.packageName == "com.z2846852.dualsubreplay"
 
-    fun remindersEnabled(context: Context): Boolean = preferences(context).getBoolean(UPDATE_REMINDERS_PREFERENCE, true)
+    fun autoUpdateEnabled(context: Context): Boolean = !isPersonalUpdateBuild(context) && preferences(context).getBoolean(APP_AUTO_UPDATE_PREFERENCE, false)
+
+    fun remindersEnabled(context: Context): Boolean = !isPersonalUpdateBuild(context) && preferences(context).getBoolean(UPDATE_REMINDERS_PREFERENCE, true)
 }
 
 /** Official and preview builds find newer versions of themselves; the others only open GitHub. */
