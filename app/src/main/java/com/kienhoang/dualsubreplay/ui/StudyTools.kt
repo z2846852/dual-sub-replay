@@ -109,6 +109,9 @@ internal class StudyTools(
         internal set
 
     /** Occurrences in the currently loaded caption range, not lifetime playback counts. */
+    var spokenLanguageHint by mutableStateOf<String?>(null)
+        internal set
+
     var captionWordCounts by mutableStateOf<Map<String, Int>>(emptyMap())
         internal set
 
@@ -232,6 +235,7 @@ internal fun rememberStudyTools(
         tools.learning = learning
         tools.comprehension = comprehension
         tools.captionWordCounts = captionWordCounts
+        tools.spokenLanguageHint = state.spokenLanguageHint
     }
     return tools
 }
@@ -250,7 +254,8 @@ private fun CountPlayedLines(
     settings: StudySettings,
 ) {
     val lines = remember { LineEncounters() }
-    val counting = settings.knownWordsMode == KnownWordsMode.AUTO && language != null && !state.liveFallback
+    val counting = settings.knownWordsMode == KnownWordsMode.AUTO && language != null && !state.liveFallback &&
+        captionAudioMatches(language, state.spokenLanguageHint)
     val videoId = state.activeVideoId
     val trackId = state.loadedTrackId
     val cue = state.segments.getOrNull(state.currentIndex)
@@ -268,6 +273,10 @@ private fun CountPlayedLines(
     LaunchedEffect(playing) { if (!playing) tools.repository.flush() }
     DisposableEffect(tools) { onDispose { tools.repository.flushSoon() } }
 }
+
+/** Unknown or translated captions can be read/collected, but not counted as audio encounters. */
+internal fun captionAudioMatches(captionLanguage: String?, spokenLanguageHint: String?): Boolean =
+    knownWordLanguage(captionLanguage)?.let { it == knownWordLanguage(spokenLanguageHint) } == true
 
 /** The background of a word that is neither known nor saved, from the highlight color. */
 internal fun newWordTint(highlight: Color) = highlight.copy(alpha = NEW_WORD_TINT_ALPHA)

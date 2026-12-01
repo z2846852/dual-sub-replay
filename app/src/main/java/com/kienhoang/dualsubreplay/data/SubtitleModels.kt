@@ -44,6 +44,8 @@ data class CaptionTrackResult(
     val trackId: String = "",
     /** The cues are a song's synced lyrics from LRCLIB (an [AI_SUBTITLE_TRACK_ID] track not written by Gemini). */
     val lyrics: Boolean = false,
+    /** Best available audio-language evidence; null if only caption/text preferences are known. */
+    val spokenLanguageHint: String? = null,
 )
 
 /** One caption track of a video, as the "Original caption language" list offers it. */

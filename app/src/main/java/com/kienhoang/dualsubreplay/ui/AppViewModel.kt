@@ -304,10 +304,7 @@ class AppViewModel internal constructor(
                             DEFAULT_PORTRAIT_PANEL_OFFSET_FRACTION,
                         ),
                     ),
-                sourcePreference =
-                    storedSourcePreference(
-                        preferences.getString("preferred_caption_language", "auto"),
-                    ),
+                sourcePreference = "auto",
                 targetLanguage =
                     preferences
                         .getString("target_language", "vi")
@@ -775,7 +772,7 @@ class AppViewModel internal constructor(
 
     /**
      * [language] is "auto", a language code, or a track from the video's list ([trackChoiceCode]).
-     * A track is kept for this video only; its language becomes the preference for later videos.
+     * A source choice is kept for this video only; the next video starts in Auto.
      */
     fun setSourcePreference(language: String) {
         val current = _state.value
@@ -791,7 +788,7 @@ class AppViewModel internal constructor(
         } else if (current.sourcePreference == normalized) {
             return
         }
-        preferences.edit().putString("preferred_caption_language", normalized).apply()
+        // Do not persist a video's subtitle choice as a global spoken-language preference.
         liveTranslationJob?.cancel()
         liveTranslationGate.reset()
         _state.update { it.copy(sourcePreference = normalized, pickedTrack = track?.trackId) }
@@ -1022,11 +1019,11 @@ class AppViewModel internal constructor(
         val (native, learning) = languages
         preferences
             .edit()
-            .putString("preferred_caption_language", learning)
+            .putString("preferred_caption_language", "auto")
             .putString(LEARNING_LANGUAGE_PREFERENCE, learning)
             .apply()
         preferences.edit().putString("target_language", native).apply()
-        _state.update { it.copy(sourcePreference = learning, targetLanguage = native) }
+        _state.update { it.copy(sourcePreference = "auto", targetLanguage = native) }
         warmTranslationModel(sourceLanguage = learning, targetLanguage = native)
         finishOnboarding()
     }
@@ -1776,6 +1773,8 @@ class AppViewModel internal constructor(
                 subtitlePanelVisible = !it.subtitlesClosedByUser,
                 availableSourceLanguages = emptyList(),
                 pickedTrack = null,
+                sourcePreference = "auto",
+                spokenLanguageHint = null,
                 loadedTrackId = "",
                 loadedLyrics = false,
                 resolvedSourceLanguage = null,
@@ -1838,6 +1837,8 @@ class AppViewModel internal constructor(
                 subtitlePanelVisible = showPanel && !it.subtitlesClosedByUser,
                 availableSourceLanguages = emptyList(),
                 pickedTrack = if (it.activeVideoId == videoId) it.pickedTrack else null,
+                sourcePreference = sourcePreferenceForVideo(it.sourcePreference, it.activeVideoId, videoId),
+                spokenLanguageHint = null,
                 resolvedSourceLanguage = if (preserveLive) it.resolvedSourceLanguage else null,
                 generatedCaptions = false,
                 segments = emptyList(),
@@ -1871,6 +1872,7 @@ class AppViewModel internal constructor(
                             noCaptions = false,
                             captionsNeedSignIn = false,
                             resolvedSourceLanguage = track.languageCode,
+                            spokenLanguageHint = track.spokenLanguageHint,
                             sourcePreference =
                                 resolvedSourcePreference(
                                     current.sourcePreference,

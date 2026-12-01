@@ -389,6 +389,22 @@ private fun titleCaptionLanguage(
  * 4. The language the user is learning ([learningLanguage]), when the video has a track in it.
  * 5. The creator's default caption, last: on learning channels it is usually the English translation.
  */
+internal fun youtubeSpokenLanguageHint(renderer: JSONObject): String? {
+    val tracks = renderer.optJSONArray("captionTracks")?.objects().orEmpty()
+    val audio = renderer.optJSONArray("audioTracks")?.optJSONObject(renderer.optInt("defaultAudioTrackIndex", 0))
+    val indexed = audio?.optJSONArray("captionTrackIndices")?.let { indices ->
+        (0 until indices.length()).mapNotNull { tracks.getOrNull(indices.optInt(it, -1)) }
+    }.orEmpty()
+    fun generatedLanguages(rows: List<JSONObject>) =
+        rows.filter(::isGeneratedTrack).map(::baseLanguage).filter(String::isNotBlank).distinct()
+    val associated = generatedLanguages(indexed)
+    if (associated.size == 1) return associated.single()
+    val declared = audio?.optString("audioTrackId")?.substringBefore('.')?.substringBefore('-')
+        ?.lowercase()?.takeIf { it.matches(Regex("[a-z]{2,3}")) }
+    val all = generatedLanguages(tracks)
+    return if (all.size == 1) all.single() else declared
+}
+
 internal fun spokenCaptionLanguage(
     renderer: JSONObject,
     videoDetails: JSONObject? = null,
@@ -773,6 +789,7 @@ class YouTubeCaptionProvider(
             cues = cues,
             availableLanguages = availableLanguages(tracks),
             trackId = captionTrackId(selected),
+            spokenLanguageHint = youtubeSpokenLanguageHint(renderer),
         )
     }
 

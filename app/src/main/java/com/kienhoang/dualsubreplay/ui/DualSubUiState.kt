@@ -68,6 +68,8 @@ data class DualSubUiState(
     /** The id of the caption track the transcript came from; counts only while [availableSourceLanguages] lists it. */
     val loadedTrackId: String = "",
     val resolvedSourceLanguage: String? = null,
+    /** Provider audio evidence, never inferred solely from the selected subtitle language. */
+    val spokenLanguageHint: String? = null,
     val generatedCaptions: Boolean = false,
     val segments: List<SubtitleSegment> = emptyList(),
     val playbackPaused: Boolean = false,
@@ -219,6 +221,9 @@ internal fun activeWordIndex(
         ?: -1
 
 internal const val YOUTUBE_HOME_URL = "https://m.youtube.com/"
+
+internal fun sourcePreferenceForVideo(preference: String, oldVideo: String?, newVideo: String): String =
+    if (oldVideo == newVideo) preference else "auto"
 
 internal fun preferredCaptionLanguages(sourcePreference: String): List<String> =
     sourcePreference.takeUnless { it == "auto" }?.let(::listOf).orEmpty()

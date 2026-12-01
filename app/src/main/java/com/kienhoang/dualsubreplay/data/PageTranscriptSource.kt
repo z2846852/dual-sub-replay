@@ -148,6 +148,7 @@ class PageTranscriptSource(
 
         /** The id of the track [target] names, so the result can say which track it is. */
         @Volatile internal var trackId: String = ""
+        @Volatile internal var spokenLanguageHint: String? = null
 
         @Volatile internal var step: String? = null
 
@@ -173,6 +174,7 @@ class PageTranscriptSource(
         val text: String,
         val panel: Boolean = false,
         val trackId: String = "",
+        val spokenLanguageHint: String? = null,
     )
 
     private val attempts = AtomicLong()
@@ -247,7 +249,8 @@ class PageTranscriptSource(
                 } else {
                     document.target.languageCode
                 }
-            return CaptionTrackResult(language, document.target.generated, cues, document.languages, document.trackId)
+            return CaptionTrackResult(language, document.target.generated, cues, document.languages, document.trackId,
+                spokenLanguageHint = document.spokenLanguageHint)
         } finally {
             // Cancelled (another source won, or the video changed): the page stops for this request.
             synchronized(this) { if (waiting && current === request) current = null }
@@ -295,6 +298,7 @@ class PageTranscriptSource(
         request.found = pageTrackSources(root)
         val renderer = root.optJSONObject("captions")?.optJSONObject("playerCaptionsTracklistRenderer")
         val tracks = renderer?.optJSONArray("captionTracks")
+        request.spokenLanguageHint = renderer?.let(::youtubeSpokenLanguageHint)
         val track =
             renderer?.let {
                 selectCaptionTrack(
@@ -367,7 +371,7 @@ class PageTranscriptSource(
                     request.trackId
                         .takeIf { track.languageCode == target.languageCode && track.generated == target.generated }
                         .orEmpty()
-                val document = PageDocument(track, request.languages, reply.text, reply.panel, trackId)
+                val document = PageDocument(track, request.languages, reply.text, reply.panel, trackId, request.spokenLanguageHint)
                 val announce =
                     synchronized(this) {
                         if (current !== request) return

@@ -82,6 +82,11 @@ internal fun CaptionVocabularyDialog(
                     Text("字幕词次 ${comprehension.words} · 已标记 ${comprehension.known} · 收藏未标记 ${comprehension.learning}")
                     Text("当前字幕范围：${counts.size} 个不同词形 · 陌生词 ${comprehension.newWords.size}")
                     Text("覆盖率包含历史自动标记，不能代表真实听懂率。", style = MaterialTheme.typography.bodySmall)
+                    Text(when {
+                        tools.spokenLanguageHint == null -> "原声语言未知 · 仅字幕阅读，不自动累计接触"
+                        captionAudioMatches(tools.language, tools.spokenLanguageHint) -> "字幕与推断原声语言一致 · 接触不等于听懂"
+                        else -> "字幕与推断原声语言不同 · 仅字幕阅读，不自动累计接触"
+                    }, style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(!allHistory, { allHistory = false }, { Text("当前字幕") })
                         FilterChip(allHistory, { allHistory = true }, { Text("历史词库") })

@@ -336,6 +336,18 @@ class YouTubeCaptionProviderTest {
         assertEquals(".en.nP7", captionTrackId(JSONObject().put("languageCode", "en").put("vssId", ".en.nP7")))
     }
 
+    @Test
+    fun chineseAndEnglishAudioEvidenceIsIndependentOfStudyPreference() {
+        val chinese = captionRenderer(manual("en"), generated("zh"))
+        assertEquals("a.zh", selectCaptionTrack(chinese, emptyList(), learningLanguage = "en")?.optString("vssId"))
+        assertEquals("zh", youtubeSpokenLanguageHint(chinese))
+        assertEquals(".en", selectCaptionTrack(chinese, listOf("en"))?.optString("vssId"))
+        val english = captionRenderer(manual("zh"), generated("en"))
+        assertEquals("a.en", selectCaptionTrack(english, emptyList(), learningLanguage = "zh")?.optString("vssId"))
+        assertEquals("en", youtubeSpokenLanguageHint(english))
+        assertNull(youtubeSpokenLanguageHint(captionRenderer(manual("en"), manual("zh"))))
+    }
+
     private fun captionRenderer(vararg tracks: JSONObject): JSONObject {
         val list = JSONArray()
         tracks.forEach { list.put(it) }

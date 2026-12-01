@@ -144,6 +144,8 @@ internal class BilibiliCaptionProvider(
             cues = cues,
             availableLanguages = tracks.map { CaptionLanguage(it.code, it.name, it.trackId, it.generated) },
             trackId = track.trackId,
+            // The platform's AI flag does not prove this track transcribes the audio.
+            spokenLanguageHint = null,
         )
     }
 

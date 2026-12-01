@@ -125,7 +125,7 @@ internal class RecentCaptionTracks(
         // 2: Auto also weighs the title's script and the learning language; older picks are dropped.
         // 3: a Romaji (ja-Latn) track no longer beats the Japanese one; saved Romaji picks are dropped.
         // 4: every track is listed with its id, and the loaded track's id is kept.
-        const val VERSION = 4
+        const val VERSION = 5
         val KEY_PATTERN = Regex("[a-f0-9]{64}")
     }
 }
@@ -157,6 +157,7 @@ private fun encodeTrack(track: CaptionTrackResult): JSONObject {
         .put("languageCode", track.languageCode)
         .put("generated", track.isGenerated)
         .put("trackId", track.trackId)
+        .put("spokenLanguageHint", track.spokenLanguageHint.orEmpty())
         .put("available", languages)
         .put("cues", cues)
 }
@@ -188,6 +189,7 @@ private fun decodeTrack(entry: JSONObject): CaptionTrackResult {
                 CaptionLanguage(language.getString(0), language.getString(1), language.optString(2), language.optBoolean(3))
             },
         trackId = entry.optString("trackId"),
+        spokenLanguageHint = entry.optString("spokenLanguageHint").takeIf(String::isNotBlank),
     )
 }
 
