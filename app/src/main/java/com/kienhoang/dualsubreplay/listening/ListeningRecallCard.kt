@@ -345,8 +345,7 @@ internal fun ListeningRecallCard(
                     revealed = 0
                     correctionPending = false
                     advancePending = false
-                    checkedId?.let { id -> onSetCauses(id,null,setOf("not_heard")) }
-                }, modifier=Modifier.testTag("recall_completely_missed")) { Text("整句没听到 / 无法复述") }
+                }, modifier=Modifier.testTag("recall_completely_missed")) { Text("无法复述 · 记录原因") }
             }
             val sourceId = checkedId ?: existingAttemptId
             if (checkedCurrent && sourceId != null && comparison != null && !comparison.perfect) {
