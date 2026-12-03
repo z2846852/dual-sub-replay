@@ -76,6 +76,7 @@ internal fun EnglishOverviewScreen(
     LaunchedEffect(state) {
         data = withContext(Dispatchers.Default) { store.overview() }
     }
+    var dictionaryOpen by remember { mutableStateOf(false) }
     val report = data
     val practical = remember(state) { store.practicalSnapshot() }
     Scaffold(topBar = {
@@ -91,6 +92,14 @@ internal fun EnglishOverviewScreen(
             modifier = Modifier.fillMaxSize().padding(inset).padding(horizontal = 12.dp).testTag("english_overview"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item {
+                OverviewCard("English · Vocabulary goals") {
+                    Text("英英词典、独立专题与离线学习", style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { dictionaryOpen = true }, modifier = Modifier.fillMaxWidth().testTag("dictionary_goals_open")) {
+                        Text("Open vocabulary workspace")
+                    }
+                }
+            }
             item { BraveMilestoneCard() }
             item {
                 OverviewCard("实用英语 · 学习模块") {
@@ -245,6 +254,7 @@ internal fun EnglishOverviewScreen(
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
+    if (dictionaryOpen) DictionaryWorkspaceDialog(state.recallRevision) { dictionaryOpen = false }
 }
 
 @Composable

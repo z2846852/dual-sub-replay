@@ -1,0 +1,254 @@
+package com.kienhoang.dualsubreplay.listening
+
+import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.collect
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+private fun decodeTabs(raw: String): WordTabs = runCatching {
+    val obj = JSONObject(raw)
+    val list = obj.getJSONArray("tabs")
+    val tabs = (0 until list.length()).map { index ->
+        val t = list.getJSONObject(index)
+        WordTab(t.getString("id"), t.getString("input"), t.optString("query"), t.optString("goal"), t.optInt("scroll").coerceAtLeast(0))
+    }.distinctBy { it.id }
+    WordTabs(tabs, obj.optString("active").takeIf { id -> tabs.any { it.id == id } } ?: tabs.lastOrNull()?.id.orEmpty())
+}.getOrDefault(WordTabs())
+private fun encodeTabs(state: WordTabs): String = JSONObject().put("active", state.activeId)
+    .put("tabs", JSONArray().apply { state.tabs.forEach { t ->
+        put(JSONObject().put("id",t.id).put("input",t.input).put("query",t.query).put("goal",t.goalId).put("scroll",t.scroll))
+    } }).toString()
+private fun newWordTab(input: String = "", goal: String = "") =
+    WordTab(UUID.randomUUID().toString(), input, dictionaryWord(input), goal)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun DictionaryWorkspaceDialog(revision: Int, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("dictionary_workspace", Context.MODE_PRIVATE) }
+    var data by remember { mutableStateOf<DictionarySnapshot?>(null) }
+    var loadError by remember { mutableStateOf(false) }
+    var pages by remember { mutableStateOf(decodeTabs(prefs.getString("tabs", "").orEmpty())) }
+    var order by remember { mutableStateOf(prefs.getString("goal_order", "").orEmpty().split("|").filter { it.isNotBlank() }) }
+    var hidden by remember { mutableStateOf(prefs.getStringSet("hidden_goals", emptySet()).orEmpty().toSet()) }
+    var showHidden by remember { mutableStateOf(false) }
+    var showGoals by remember { mutableStateOf(pages.active == null) }
+    var menu by remember { mutableStateOf("") }
+    val scroll = rememberScrollState()
+    fun savePages(next: WordTabs) {
+        pages = next
+        prefs.edit().putString("tabs", encodeTabs(next)).apply()
+    }
+    fun open(input: String = "", goal: String = "") {
+        savePages(pages.open(newWordTab(input, goal)))
+        showGoals = false
+    }
+    fun closeTabs(ids: Set<String>, preferred: String = "") {
+        savePages(pages.close(ids, preferred))
+        if (pages.active == null) showGoals = true
+        menu = ""
+    }
+    fun saveOrder(next: List<String>) { order = next; prefs.edit().putString("goal_order", next.joinToString("|")).apply() }
+    fun toggleHidden(id: String) {
+        hidden = if (id in hidden) hidden - id else hidden + id
+        prefs.edit().putStringSet("hidden_goals", hidden).apply()
+    }
+    LaunchedEffect(revision) {
+        val result = withContext(Dispatchers.IO) {
+            val cache = OfflineDictionaryCache(context)
+            try { runCatching { cache.readSnapshot() } } finally { cache.close() }
+        }
+        result.onSuccess { data = it; loadError = false; saveOrder(orderedDictionaryGoals(order, it.goals.map { g -> g.id })) }
+            .onFailure { loadError = true }
+    }
+    LaunchedEffect(pages.tabs.size) { if (pages.tabs.isNotEmpty()) scroll.animateScrollTo(scroll.maxValue) }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Vocabulary", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { showGoals = true }) { Text("Goals") }
+                    TextButton(onClick = onClose) { Text("Close") }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        pages.tabs.forEach { tab ->
+                            Box {
+                                Card {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(tab.query.ifBlank { tab.input.ifBlank { "New" } },
+                                            color = if (!showGoals && tab.id == pages.activeId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.combinedClickable(onClick = { savePages(pages.select(tab.id)); showGoals = false },
+                                                onLongClick = { menu = tab.id }).padding(10.dp))
+                                        Text("×", modifier = Modifier.clickable { closeTabs(setOf(tab.id)) }.padding(9.dp))
+                                    }
+                                }
+                                DropdownMenu(expanded = menu == tab.id, onDismissRequest = { menu = "" }) {
+                                    listOf("current" to "Close tab", "left" to "Close tabs to the left",
+                                        "right" to "Close tabs to the right", "others" to "Close other tabs").forEach { (action, label) ->
+                                        val targets = pages.targets(tab.id, action)
+                                        DropdownMenuItem(text = { Text("$label (${targets.size})") }, enabled = targets.isNotEmpty(),
+                                            onClick = { closeTabs(targets, tab.id) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TextButton(onClick = { open() }, modifier = Modifier.testTag("dictionary_new_tab")) { Text("+") }
+                }
+                HorizontalDivider()
+                val snapshot = data
+                if (loadError) Text("Could not read the local dictionary. Existing data has not been deleted.")
+                if (snapshot == null) {
+                    Text("Reading local dictionary…")
+                } else if (snapshot.version.isBlank()) {
+                    Text("No dictionary snapshot yet. It will be downloaded during the next daily English sync.")
+                }
+                val tab = pages.active
+                if (showGoals || tab == null) {
+                    val goals = snapshot?.goals.orEmpty().associateBy { it.id }
+                    val ordered = orderedDictionaryGoals(order, goals.keys.toList())
+                    Text(if (snapshot?.version.isNullOrBlank()) "Offline dictionary not installed" else
+                        "${snapshot?.byWord?.size ?: 0} headwords · ${snapshot?.version}", style = MaterialTheme.typography.labelSmall)
+                    Text("Coverage is dictionary availability, not learned vocabulary or test score.", style = MaterialTheme.typography.labelSmall)
+                    TextButton(onClick = { showHidden = !showHidden }) { Text(if (showHidden) "Hide inactive goals" else "Show hidden goals (${hidden.size})") }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(ordered.filter { showHidden || it !in hidden }, key = { it }) { id ->
+                            val goal = goals.getValue(id)
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text(goal.title, style = MaterialTheme.typography.titleMedium)
+                                    Text("${goal.available} definitions / ${goal.members.size} listed" +
+                                        (goal.target?.let { " / $it target" } ?: "") + if (goal.pending) " · pending source" else "",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(enabled = goal.available > 0, onClick = { open(goal = id) }) { Text("Explore") }
+                                        TextButton(onClick = { saveOrder(moveDictionaryGoal(ordered, id, -1)) }, enabled = ordered.firstOrNull() != id) { Text("↑") }
+                                        TextButton(onClick = { saveOrder(moveDictionaryGoal(ordered, id, 1)) }, enabled = ordered.lastOrNull() != id) { Text("↓") }
+                                        TextButton(onClick = { toggleHidden(id) }) { Text(if (id in hidden) "Restore" else "Hide") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val current = snapshot ?: DictionarySnapshot.Empty
+                    androidx.compose.runtime.key(tab.id) {
+                        DictionaryWordPage(tab, current, onUpdate = { updated -> savePages(pages.update(updated)) }, onOpen = { open(it) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DictionaryLinkedText(value: String, open: (String) -> Unit) {
+    val tokens = Regex("[A-Za-z]+(?:['-][A-Za-z]+)*|[^A-Za-z\\s]+").findAll(value).map { it.value }.toList()
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        tokens.forEach { token ->
+            val link = token.firstOrNull()?.isLetter() == true
+            Text(token, color = if (link) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                modifier = if (link) Modifier.clickable { open(token) } else Modifier)
+        }
+    }
+}
+@Composable
+private fun DictionaryWordPage(tab: WordTab, snapshot: DictionarySnapshot, onUpdate: (WordTab) -> Unit, onOpen: (String) -> Unit) {
+    val entries = snapshot.lookup(tab.query)
+    val goal = snapshot.goals.firstOrNull { it.id == tab.goalId }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = tab.scroll)
+    // Keep the index even when the user jumps between independent tabs.
+    val latestTab by androidx.compose.runtime.rememberUpdatedState(tab)
+    val latestUpdate by androidx.compose.runtime.rememberUpdatedState(onUpdate)
+    LaunchedEffect(tab.id, tab.query) {
+        snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
+            if (index != latestTab.scroll) latestUpdate(latestTab.copy(scroll = index))
+        }
+    }
+    val prefix = dictionaryWord(tab.input)
+    val candidates = remember(snapshot.version, prefix, goal?.id) {
+        val words = goal?.members?.asSequence() ?: snapshot.byWord.keys.asSequence()
+        words.filter { it in snapshot.byWord && (prefix.isBlank() || it.startsWith(prefix)) }.take(50).toList()
+    }
+    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        item {
+            if (goal != null) Text(goal.title, style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(value = tab.input, onValueChange = { onUpdate(tab.copy(input = it.take(100))) },
+                label = { Text("English word or phrase") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("dictionary_word_input"))
+            Button(enabled = prefix.isNotBlank(), onClick = { onUpdate(tab.copy(query = prefix, scroll = 0)) }, modifier = Modifier.fillMaxWidth()) { Text("Open word") }
+            if (tab.query.isNotBlank() && entries.isEmpty()) Text("No local definition for ${tab.query}. No answer has been invented.")
+        }
+        if (entries.isNotEmpty()) {
+            item { Text(entries.first().word, style = MaterialTheme.typography.headlineMedium) }
+            items(entries, key = { it.id }) { entry ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(entry.pos + " · " + entry.ipa, style = MaterialTheme.typography.labelMedium)
+                    entry.senses.forEach { sense ->
+                        Text("Meaning " + sense.id, style = MaterialTheme.typography.titleSmall)
+                        DictionaryLinkedText(sense.definition, onOpen)
+                        sense.examples.forEach { DictionaryLinkedText(it, onOpen) }
+                        if (sense.collocations.isNotEmpty()) {
+                            Text("Common phrases", style = MaterialTheme.typography.labelMedium)
+                            sense.collocations.forEach { phrase -> Text(phrase, modifier = Modifier.clickable { onOpen(phrase) },
+                                color = MaterialTheme.colorScheme.primary) }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        }
+        if (prefix.isBlank() || entries.isEmpty() || prefix != tab.query) {
+            items(candidates, key = { it }) { word ->
+                Text(word, modifier = Modifier.fillMaxWidth().clickable { onOpen(word) }.padding(8.dp),
+                    color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        item { Text("Dictionary exploration only. The reviewed assessment bank is not installed.", style = MaterialTheme.typography.labelSmall) }
+    }
+}

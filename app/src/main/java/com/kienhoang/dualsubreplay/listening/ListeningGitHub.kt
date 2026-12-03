@@ -144,6 +144,7 @@ internal class ListeningGitHub(
                     restoreWordMemoryOnce(token)
                     pushWordMemory(token)
                     _status.value = "词汇记忆已备份，正在下载对话…"
+                    val dictionaryMessage = pullDictionaryOnceDaily(token)
                     val packs = pullPacks(token)
                     val sitcomEpisodes = pullSeriesEpisodes(token)
                     val findings = pullWeaknessFindings(token)
@@ -159,7 +160,7 @@ internal class ListeningGitHub(
                     ListeningVoicePrefetch.schedule(application, packs)
                     val msg = "同步完成：上传 " + sent + " 条事件、云端删除 " + deleted +
                         " 条、备份词汇记忆，获取 " + packs.size + " 个普通对话包、" +
-                        sitcomEpisodes.size + " 集剧集索引"
+                        sitcomEpisodes.size + " 集剧集索引；" + dictionaryMessage
                     _status.value = msg
                     msg
                 } catch (e: Exception) {
@@ -187,6 +188,7 @@ internal class ListeningGitHub(
                     _status.value = "正在从 English/main 获取课程…"
                     verify(token)
                     val existingIds = store.state.value.packs.mapTo(HashSet()) { it.id }
+                    val dictionaryMessage = pullDictionaryOnceDaily(token)
                     val packs = pullPacks(token)
                     require(packs.isNotEmpty()) { "云端课程清单为空，保留原有本地内容" }
                     val sitcomEpisodes = pullSeriesEpisodes(token)
@@ -203,7 +205,7 @@ internal class ListeningGitHub(
                     val total = store.state.value.packs.size
                     val message = "同步完成：云端 " + packs.size +
                         " 个普通课程，新增 " + newlyAdded + " 个，本地共 " + total +
-                        " 个；剧集目录 " + sitcomEpisodes.size + " 集"
+                        " 个；剧集目录 " + sitcomEpisodes.size + " 集；" + dictionaryMessage
                     _status.value = message
                     message
                 } catch (error: Exception) {
@@ -222,6 +224,26 @@ internal class ListeningGitHub(
             preferences.edit().putString("last_auto_attempt_day", today).commit()
         }
         syncNow()
+    }
+
+    /** Shares the existing sync mutex; no lookup or tab opening ever calls the network. */
+    private fun pullDictionaryOnceDaily(token: String): String {
+        val today = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
+        if (preferences.getString("last_dictionary_attempt_day", null) == today) return "词典今日已检查"
+        if (!preferences.edit().putString("last_dictionary_attempt_day", today).commit()) return "词典检查状态保存失败"
+        return try {
+            val manifest = getFile(token, "dictionary/published/manifest.json")?.first
+                ?: return "词典尚未发布"
+            val cache = OfflineDictionaryCache(application)
+            try {
+                val count = cache.install(manifest) { path ->
+                    getFile(token, path)?.first ?: error("Dictionary shard missing")
+                }
+                "词典 " + count + " 个词头"
+            } finally { cache.close() }
+        } catch (_: Exception) {
+            "词典更新失败，保留原版"
+        }
     }
 
     private fun verify(token: String) {
