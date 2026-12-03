@@ -335,3 +335,5 @@ English 总览「开始今日连续训练」按预计时长分配词汇、错因
 
 ## 个人版统一更新体验
 个人 fork（com.z2846852.dualsubreplay）设置中只保留「检查并更新」入口，点击后直接检查、下载、校验并进入 Android 安装；明确显示实际使用差分或完整 APK、实际字节及速度。个人版不再触发上游自动检查/更新提醒；历史缓存仍可通过一键更新继续。保留上游非个人构建及其测试路径；不更换 DSRPATCH、包名、版本或签名。遵循 [MyKit 统一更新规范](https://github.com/z2846852/mykit/blob/b275855f62c232a0017f39272248f9a338afa4e0/docs/update-ux.md)。
+
+公共组件依赖：[MyKit 快照同步规范](https://github.com/z2846852/mykit/blob/main/docs/snapshot-sync.md)。在 My Dev 的 Kit 页面查看当前组件状态。
