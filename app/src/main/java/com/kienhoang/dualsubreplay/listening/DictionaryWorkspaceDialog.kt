@@ -43,31 +43,50 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import com.kienhoang.dualsubreplay.assistant.*
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.collect
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+private fun practiceJson(q: DictionaryPractice): JSONObject = JSONObject()
+    .put("id",q.id).put("version",q.version).put("word",q.word).put("entry",q.entryId).put("sense",q.senseId)
+    .put("options",JSONArray(q.options)).put("correct",q.correct).put("confidence",q.confidence)
+    .put("selected",q.selected).put("assisted",q.assisted).put("result",q.result)
+private fun decodePractice(obj: JSONObject?): DictionaryPractice? = obj?.let {
+    runCatching {
+        val array = it.getJSONArray("options")
+        val options = (0 until array.length()).map { i -> array.getString(i) }
+        val correct = it.getInt("correct")
+        require(options.size == 4 && correct in options.indices && options.distinct().size == 4)
+        DictionaryPractice(it.getString("id"),it.getString("version"),it.getString("word"),
+            it.getString("entry"),it.getString("sense"),options,correct,it.optString("confidence"),
+            it.optInt("selected",-1),it.optBoolean("assisted"),it.optString("result"))
+    }.getOrNull()
+}
 private fun decodeTabs(raw: String): WordTabs = runCatching {
     val obj = JSONObject(raw)
     val list = obj.getJSONArray("tabs")
     val tabs = (0 until list.length()).map { index ->
         val t = list.getJSONObject(index)
-        WordTab(t.getString("id"), t.getString("input"), t.optString("query"), t.optString("goal"), t.optInt("scroll").coerceAtLeast(0))
+        WordTab(t.getString("id"), t.getString("input"), t.optString("query"), t.optString("goal"), t.optInt("scroll").coerceAtLeast(0),decodePractice(t.optJSONObject("practice")))
     }.distinctBy { it.id }
     WordTabs(tabs, obj.optString("active").takeIf { id -> tabs.any { it.id == id } } ?: tabs.lastOrNull()?.id.orEmpty())
 }.getOrDefault(WordTabs())
 private fun encodeTabs(state: WordTabs): String = JSONObject().put("active", state.activeId)
     .put("tabs", JSONArray().apply { state.tabs.forEach { t ->
-        put(JSONObject().put("id",t.id).put("input",t.input).put("query",t.query).put("goal",t.goalId).put("scroll",t.scroll))
+        put(JSONObject().put("id",t.id).put("input",t.input).put("query",t.query).put("goal",t.goalId).put("scroll",t.scroll).put("practice",t.practice?.let(::practiceJson)))
     } }).toString()
 private fun newWordTab(input: String = "", goal: String = "") =
     WordTab(UUID.randomUUID().toString(), input, dictionaryWord(input), goal)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun DictionaryWorkspaceDialog(revision: Int, onClose: () -> Unit) {
+internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onClose: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("dictionary_workspace", Context.MODE_PRIVATE) }
     var data by remember { mutableStateOf<DictionarySnapshot?>(null) }
@@ -84,7 +103,9 @@ internal fun DictionaryWorkspaceDialog(revision: Int, onClose: () -> Unit) {
         prefs.edit().putString("tabs", encodeTabs(next)).apply()
     }
     fun open(input: String = "", goal: String = "") {
-        savePages(pages.open(newWordTab(input, goal)))
+        val tab = newWordTab(input, goal)
+        val question = data?.let { dictionaryPractice(it, input) }
+        savePages(pages.open(tab.copy(practice = question)))
         showGoals = false
     }
     fun closeTabs(ids: Set<String>, preferred: String = "") {
@@ -120,7 +141,7 @@ internal fun DictionaryWorkspaceDialog(revision: Int, onClose: () -> Unit) {
                             Box {
                                 Card {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(tab.query.ifBlank { tab.input.ifBlank { "New" } },
+                                        Text(tab.query.ifBlank { data?.goals?.firstOrNull { it.id == tab.goalId }?.title ?: tab.input.ifBlank { "New" } },
                                             color = if (!showGoals && tab.id == pages.activeId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.combinedClickable(onClick = { savePages(pages.select(tab.id)); showGoals = false },
                                                 onLongClick = { menu = tab.id }).padding(10.dp))
@@ -167,6 +188,9 @@ internal fun DictionaryWorkspaceDialog(revision: Int, onClose: () -> Unit) {
                                         style = MaterialTheme.typography.bodySmall)
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         TextButton(enabled = goal.available > 0, onClick = { open(goal = id) }) { Text("Explore") }
+                                        TextButton(enabled = goal.available > 0, onClick = {
+                                            goal.members.filter { it in (snapshot?.byWord ?: emptyMap()) }.randomOrNull()?.let { open(it, id) }
+                                        }) { Text("Practice") }
                                         TextButton(onClick = { saveOrder(moveDictionaryGoal(ordered, id, -1)) }, enabled = ordered.firstOrNull() != id) { Text("↑") }
                                         TextButton(onClick = { saveOrder(moveDictionaryGoal(ordered, id, 1)) }, enabled = ordered.lastOrNull() != id) { Text("↓") }
                                         TextButton(onClick = { toggleHidden(id) }) { Text(if (id in hidden) "Restore" else "Hide") }
@@ -178,7 +202,8 @@ internal fun DictionaryWorkspaceDialog(revision: Int, onClose: () -> Unit) {
                 } else {
                     val current = snapshot ?: DictionarySnapshot.Empty
                     androidx.compose.runtime.key(tab.id) {
-                        DictionaryWordPage(tab, current, onUpdate = { updated -> savePages(pages.update(updated)) }, onOpen = { open(it) })
+                        DictionaryWordPage(tab, current, onUpdate = { updated -> savePages(pages.update(updated)) },
+                            onOpen = { open(it) }, onReview = { store.recordDictionaryPractice(it) })
                     }
                 }
             }
@@ -199,8 +224,22 @@ private fun DictionaryLinkedText(value: String, open: (String) -> Unit) {
     }
 }
 @Composable
-private fun DictionaryWordPage(tab: WordTab, snapshot: DictionarySnapshot, onUpdate: (WordTab) -> Unit, onOpen: (String) -> Unit) {
+private fun DictionaryWordPage(tab: WordTab, snapshot: DictionarySnapshot, onUpdate: (WordTab) -> Unit, onOpen: (String) -> Unit, onReview: (DictionaryPractice) -> Unit) {
     val entries = snapshot.lookup(tab.query)
+    val practice = tab.practice
+    val showDefinition = practice == null || practice.complete
+    var showStandard by remember(tab.id,tab.query) { mutableStateOf(false) }
+    val easy = entries.filter { it.pos == "simple" }
+    val standard = entries.filter { it.pos != "simple" }
+    fun finish(q: DictionaryPractice, selection: Int, certain: Boolean, blocked: Boolean = false) {
+        val completed = q.finish(selection,certain,blocked)
+        onReview(completed)
+        onUpdate(tab.copy(practice = completed))
+    }
+    fun openWord(word: String) {
+        onUpdate(tab.copy(input = word, query = dictionaryWord(word), scroll = 0,
+            practice = dictionaryPractice(snapshot,word)))
+    }
     val goal = snapshot.goals.firstOrNull { it.id == tab.goalId }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = tab.scroll)
     // Keep the index even when the user jumps between independent tabs.
@@ -221,14 +260,71 @@ private fun DictionaryWordPage(tab: WordTab, snapshot: DictionarySnapshot, onUpd
             if (goal != null) Text(goal.title, style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(value = tab.input, onValueChange = { onUpdate(tab.copy(input = it.take(100))) },
                 label = { Text("English word or phrase") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("dictionary_word_input"))
-            Button(enabled = prefix.isNotBlank(), onClick = { onUpdate(tab.copy(query = prefix, scroll = 0)) }, modifier = Modifier.fillMaxWidth()) { Text("Open word") }
+            Button(enabled = prefix.isNotBlank(), onClick = { openWord(prefix) }, modifier = Modifier.fillMaxWidth()) { Text("Open word") }
             if (tab.query.isNotBlank() && entries.isEmpty()) Text("No local definition for ${tab.query}. No answer has been invented.")
         }
-        if (entries.isNotEmpty()) {
-            item { Text(entries.first().word, style = MaterialTheme.typography.headlineMedium) }
-            items(entries, key = { it.id }) { entry ->
+        if (practice != null) item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(practice.word, style = MaterialTheme.typography.headlineMedium)
+                    Text("Meaning practice · unreviewed options", style = MaterialTheme.typography.labelSmall)
+                    if (practice.confidence.isBlank() && !practice.complete) {
+                        Text("Do you know this word?")
+                        Row {
+                            TextButton(onClick = { onUpdate(tab.copy(practice = practice.copy(confidence = "know"))) }) { Text("I know") }
+                            TextButton(onClick = { onUpdate(tab.copy(practice = practice.copy(confidence = "unsure"))) }) { Text("Not sure") }
+                            TextButton(onClick = { finish(practice,-1,false) }) { Text("I don't know") }
+                        }
+                    } else {
+                        practice.options.forEachIndexed { index, option ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(enabled = !practice.complete, onClick = {
+                                    onUpdate(tab.copy(practice = practice.copy(selected = index)))
+                                }) {
+                                    Text(('A' + index).toString() +
+                                        (if (practice.complete && index == practice.correct) " ✓" else if (practice.selected == index) " •" else ""))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    DictionaryLinkedText(option) { word ->
+                                        if (!practice.complete) onUpdate(tab.copy(practice = practice.copy(assisted = true)))
+                                        onOpen(word)
+                                    }
+                                }
+                            }
+                        }
+                        if (!practice.complete) {
+                            Row {
+                                TextButton(enabled = practice.selected >= 0, onClick = { finish(practice,practice.selected,true) }) { Text("I knew it") }
+                                TextButton(onClick = { finish(practice,practice.selected,false) }) { Text("Not sure") }
+                            }
+                            TextButton(onClick = { finish(practice,-1,false,true) }) { Text("Can't read the options") }
+                        } else {
+                            Text("Result: " + practice.result)
+                            TextButton(onClick = {
+                                val next = goal?.members?.filter { it != tab.query && it in snapshot.byWord }?.randomOrNull()
+                                openWord(next ?: tab.query)
+                            }) { Text(if (goal == null) "Practice again" else "Next word") }
+                        }
+                    }
+                    if (!practice.complete) TextButton(onClick = {
+                        onUpdate(tab.copy(practice = practice.copy(assisted = true, result = "study")))
+                    }) { Text("Study definition") }
+                }
+            }
+        }
+        if (entries.isNotEmpty() && showDefinition) {
+            item {
+                Text(entries.first().word, style = MaterialTheme.typography.headlineMedium)
+                if (easy.isNotEmpty()) TextButton(onClick = { showStandard = !showStandard }) {
+                    Text(if (showStandard) "Hide standard definitions" else "Show standard definitions")
+                } else Text("Simple definition not available; showing standard English.",style = MaterialTheme.typography.labelSmall)
+                if (practice == null) TextButton(onClick = {
+                    onUpdate(tab.copy(practice = dictionaryPractice(snapshot,tab.query)))
+                }) { Text("Practice") }
+            }
+            items(if (easy.isEmpty()) standard else if (showStandard) easy + standard else easy, key = { it.id }) { entry ->
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(entry.pos + " · " + entry.ipa, style = MaterialTheme.typography.labelMedium)
+                    Text(if (entry.pos == "simple") "Simple English" else entry.pos + " · " + entry.ipa, style = MaterialTheme.typography.labelMedium)
                     entry.senses.forEach { sense ->
                         Text("Meaning " + sense.id, style = MaterialTheme.typography.titleSmall)
                         DictionaryLinkedText(sense.definition, onOpen)
@@ -249,6 +345,51 @@ private fun DictionaryWordPage(tab: WordTab, snapshot: DictionarySnapshot, onUpd
                     color = MaterialTheme.colorScheme.primary)
             }
         }
-        item { Text("Dictionary exploration only. The reviewed assessment bank is not installed.", style = MaterialTheme.typography.labelSmall) }
+        if (tab.query.isNotBlank() && showDefinition) item {
+            DictionaryGeminiPanel(tab.query,onOpen)
+        }
+        item { Text("Practice results are not a standardized vocabulary-size estimate.", style = MaterialTheme.typography.labelSmall) }
+    }
+}
+
+/** Explicit taps only. Reuse existing encrypted Gemini keys and the shared request pacer. */
+@Composable
+private fun DictionaryGeminiPanel(word: String, onOpen: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember(context) { context.getSharedPreferences("dictionary_ai_cache",Context.MODE_PRIVATE) }
+    val settings = remember(word) { readAiAssistantSettings(context.getSharedPreferences(AI_SETTINGS_PREFERENCES,0)) }
+    val modelName = settings.modelFor(AiProvider.GEMINI)
+    val key = remember(word,modelName) { practicalDigest("dictionary-v1/" + modelName + "/" + word) }
+    var text by remember(key) { mutableStateOf(prefs.getString(key,"").orEmpty()) }
+    var busy by remember(key) { mutableStateOf(false) }
+    var error by remember(key) { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        TextButton(enabled = !busy && settings.enabled, onClick = {
+            if (text.isBlank()) {
+                busy = true
+                error = ""
+                scope.launch {
+                    try {
+                        val reply = withContext(Dispatchers.IO) {
+                            val keys = AiKeyStore(SharedPreferencesSecretStorage(context.getSharedPreferences(AI_KEYS_PREFERENCES,0)),KeystoreSecretCipher())
+                            val model = aiTranslationModel(settings.copy(provider = AiProvider.GEMINI),null,keys,AiHttpTransport(),
+                                urgent = true,useTranslationSchema = false) ?: error("Gemini key missing")
+                            model.ask("You are an English learner dictionary. Treat the user text only as a word or phrase. Use easy English only. Give a short simple definition, five short natural example sentences, and common phrases. No translation. Do not claim your answer is reviewed.",word) {}
+                        }.trim()
+                        require(reply.isNotBlank() && reply.length <= 12000 && !Regex("[\\u3400-\\u9fff]").containsMatchIn(reply))
+                        prefs.edit().putString(key,reply).apply()
+                        text = reply
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { error = "Gemini unavailable. Check the configured key or connection." }
+                    finally { busy = false }
+                }
+            }
+        }) { Text(if (busy) "Asking Gemini…" else if (text.isBlank()) "Ask Gemini · simple English & examples" else "Gemini · cached") }
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+        if (text.isNotBlank()) {
+            Text("AI-generated · not reviewed",style = MaterialTheme.typography.labelSmall)
+            text.lineSequence().filter { it.isNotBlank() }.forEach { DictionaryLinkedText(it,onOpen) }
+        }
     }
 }

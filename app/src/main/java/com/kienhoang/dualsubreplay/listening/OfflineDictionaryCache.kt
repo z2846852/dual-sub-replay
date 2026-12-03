@@ -18,7 +18,10 @@ internal data class DictionaryGoal(val id: String, val title: String, val kind: 
 internal data class DictionarySnapshot(val version: String, val entries: List<DictionaryEntry>, val goals: List<DictionaryGoal>) {
     val byWord = entries.groupBy { it.word }
     private val byForm = entries.flatMap { entry -> entry.forms.map { dictionaryWord(it) to entry } }.groupBy({ it.first }, { it.second })
-    fun lookup(word: String): List<DictionaryEntry> = byWord[dictionaryWord(word)] ?: byForm[dictionaryWord(word)].orEmpty().distinctBy { it.id }
+    fun lookup(word: String): List<DictionaryEntry> =
+        (byWord[dictionaryWord(word)] ?: byForm[dictionaryWord(word)].orEmpty()).distinctBy { it.id }
+            .sortedWith(compareBy<DictionaryEntry> { if (it.pos == "simple") 0 else 1 }
+                .thenBy { if (it.id.startsWith("easy-")) 0 else 1 }.thenBy { it.id })
     companion object { val Empty = DictionarySnapshot("", emptyList(), emptyList()) }
 }
 internal data class DictionaryShard(val path: String, val sha: String, val kind: String)

@@ -158,11 +158,12 @@ internal fun aiTranslationModel(
     pacer: AiKeyPacer = AiKeyPacer.Shared,
     thinking: AiTranslationThinking = AiTranslationThinking.OFF,
     urgent: Boolean = false,
+    useTranslationSchema: Boolean = true,
 ): AiTranslationModel? {
     val provider = settings.provider
     val model = aiTranslationModelName(settings, chosenModel)
     if (keyStore.keys(provider).isEmpty() || model.isBlank()) return null
-    return KeyedAiTranslationModel(provider, model, thinking, settings.baseUrlFor(provider), keyStore, transport, pacer, urgent)
+    return KeyedAiTranslationModel(provider, model, thinking, settings.baseUrlFor(provider), keyStore, transport, pacer, urgent, useTranslationSchema)
 }
 
 /**
@@ -343,6 +344,7 @@ private class KeyedAiTranslationModel(
     private val transport: AiChatTransport,
     private val pacer: AiKeyPacer,
     private val urgent: Boolean,
+    useTranslationSchema: Boolean = true,
 ) : AiTranslationModel {
     override val scope: String = aiTranslationScope(provider, model, thinking)
 
@@ -359,7 +361,7 @@ private class KeyedAiTranslationModel(
     @Volatile private var effort = wantedEffort.takeUnless { AiRefusedSettings.refusedThinking(effortKey) }
 
     /** Cleared once the model refuses the JSON schema, so later requests do not fail first. */
-    @Volatile private var responseFormat = aiTranslationResponseFormat(provider).takeUnless { AiRefusedSettings.refusedFormat(refusalKey) }
+    @Volatile private var responseFormat = if (useTranslationSchema) aiTranslationResponseFormat(provider).takeUnless { AiRefusedSettings.refusedFormat(refusalKey) } else null
 
     override suspend fun ask(
         system: String,

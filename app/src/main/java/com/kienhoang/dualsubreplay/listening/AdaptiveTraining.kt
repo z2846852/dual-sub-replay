@@ -48,6 +48,15 @@ internal object UnifiedVocabulary {
             if(previous==null) words[id]=PracticalWord(id,phrase,meaning,example,translation,category,scene)
             else if(previous.example.isBlank() && example.isNotBlank()) words[id]=previous.copy(example=example,translation=translation)
         }
+        for(e in events.filter { !it.optBoolean("deleted") && it.optString("type") == "practical_review" &&
+            it.optString("source") == "dictionary-practice" }) {
+            val id = e.optString("item_id")
+            val word = e.optString("word")
+            val meaning = e.optString("meaning")
+            if (id.startsWith("dict-") && word.isNotBlank() && meaning.isNotBlank()) {
+                words.putIfAbsent(id, PracticalWord(id,word,meaning,"","","English dictionary","Vocabulary practice"))
+            }
+        }
         for(e in events.filter { !it.optBoolean("deleted") && it.optString("type")=="saved" }) {
             val phrase=e.optString("word")
             add(phrase,"",e.optString("sentence"),e.optString("translation"),"收藏 · 词义待整理","原有收藏")

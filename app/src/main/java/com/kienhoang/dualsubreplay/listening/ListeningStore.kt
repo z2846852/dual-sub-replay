@@ -391,6 +391,24 @@ internal class ListeningStore(
         return true
     }
 
+    /** A persisted tab may be restored after saving an event; its immutable attempt id prevents doubles. */
+    @Synchronized fun recordDictionaryPractice(q: DictionaryPractice) {
+        val grade = q.grade ?: return
+        require(q.complete && q.id.isNotBlank() && q.word.isNotBlank())
+        val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
+        if ((0 until events.length()).any { events.optJSONObject(it)?.optString("dictionary_attempt_id") == q.id }) return
+        val itemId = "dict-" + practicalDigest(q.entryId + "/" + q.senseId).take(32)
+        val row = event("practical_review",q.word,"practical-vocabulary",itemId)
+            .put("skill","vocabulary").put("item_id",itemId).put("mode","meaning")
+            .put("grade",grade).put("passed",grade >= 3).put("self_assessed",true)
+            .put("source","dictionary-practice").put("dictionary_attempt_id",q.id)
+            .put("bank_version",q.version).put("entry_id",q.entryId).put("sense_id",q.senseId)
+            .put("meaning",q.definition).put("pre_confidence",q.confidence)
+            .put("selected_option",q.selected).put("lookup_used",q.assisted).put("result",q.result)
+        events.put(row)
+        changedRecall()
+    }
+
     @Synchronized fun recordPracticalReview(id: String, mode: String, passed: Boolean) {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,100}")))
         val skill = when (mode) {

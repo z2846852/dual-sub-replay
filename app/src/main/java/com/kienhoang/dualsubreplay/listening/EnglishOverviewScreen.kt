@@ -254,7 +254,7 @@ internal fun EnglishOverviewScreen(
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
-    if (dictionaryOpen) DictionaryWorkspaceDialog(state.recallRevision) { dictionaryOpen = false }
+    if (dictionaryOpen) DictionaryWorkspaceDialog(store, state.recallRevision) { dictionaryOpen = false }
 }
 
 @Composable
