@@ -91,6 +91,7 @@ internal fun EnglishOverviewScreen(
             modifier = Modifier.fillMaxSize().padding(inset).padding(horizontal = 12.dp).testTag("english_overview"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item { BraveMilestoneCard() }
             item {
                 OverviewCard("实用英语 · 学习模块") {
                     Text("词汇优先，其次听力、阅读、口语；不设写作和拼写考核。", style = MaterialTheme.typography.bodySmall)
