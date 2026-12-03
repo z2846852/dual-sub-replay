@@ -90,6 +90,28 @@ internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onC
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("dictionary_workspace", Context.MODE_PRIVATE) }
     var data by remember { mutableStateOf<DictionarySnapshot?>(null) }
+    var original by remember { mutableStateOf(LtwfOriginal.Empty) }
+    var originalBusy by remember { mutableStateOf(false) }
+    var originalError by remember { mutableStateOf("") }
+    val originalScope = rememberCoroutineScope()
+    fun installOriginal() {
+        if (originalBusy) return
+        originalBusy = true
+        originalError = ""
+        originalScope.launch {
+            try {
+                original = withContext(Dispatchers.IO) { LtwfOriginalCache(context).install() }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { originalError = "Original download failed. Existing source is unchanged." }
+            finally { originalBusy = false }
+        }
+    }
+    fun openOriginalSite() {
+        runCatching {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(LTWF_SITE))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { originalError = "Cannot open the original website." }
+    }
     var loadError by remember { mutableStateOf(false) }
     var pages by remember { mutableStateOf(decodeTabs(prefs.getString("tabs", "").orEmpty())) }
     var order by remember { mutableStateOf(prefs.getString("goal_order", "").orEmpty().split("|").filter { it.isNotBlank() }) }
@@ -104,7 +126,7 @@ internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onC
     }
     fun open(input: String = "", goal: String = "") {
         val tab = newWordTab(input, goal)
-        val question = data?.let { dictionaryPractice(it, input) }
+        val question = if (isOriginalLtwfGoal(goal)) null else data?.let { dictionaryPractice(it, input) }
         savePages(pages.open(tab.copy(practice = question)))
         showGoals = false
     }
@@ -118,12 +140,16 @@ internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onC
         hidden = if (id in hidden) hidden - id else hidden + id
         prefs.edit().putStringSet("hidden_goals", hidden).apply()
     }
+    LaunchedEffect(Unit) {
+        val result = withContext(Dispatchers.IO) { runCatching { LtwfOriginalCache(context).read() } }
+        result.onSuccess { original = it }.onFailure { originalError = "Could not read the original local dictionary." }
+    }
     LaunchedEffect(revision) {
         val result = withContext(Dispatchers.IO) {
             val cache = OfflineDictionaryCache(context)
             try { runCatching { cache.readSnapshot() } } finally { cache.close() }
         }
-        result.onSuccess { data = it; loadError = false; saveOrder(orderedDictionaryGoals(order, it.goals.map { g -> g.id })) }
+        result.onSuccess { data = it; loadError = false; saveOrder(orderedDictionaryGoals(order, (it.goals + original.goals()).map { g -> g.id })) }
             .onFailure { loadError = true }
     }
     LaunchedEffect(pages.tabs.size) { if (pages.tabs.isNotEmpty()) scroll.animateScrollTo(scroll.maxValue) }
@@ -141,7 +167,7 @@ internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onC
                             Box {
                                 Card {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(tab.query.ifBlank { data?.goals?.firstOrNull { it.id == tab.goalId }?.title ?: tab.input.ifBlank { "New" } },
+                                        Text(tab.query.ifBlank { (data?.goals.orEmpty() + original.goals()).firstOrNull { it.id == tab.goalId }?.title ?: tab.input.ifBlank { "New" } },
                                             color = if (!showGoals && tab.id == pages.activeId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.combinedClickable(onClick = { savePages(pages.select(tab.id)); showGoals = false },
                                                 onLongClick = { menu = tab.id }).padding(10.dp))
@@ -171,26 +197,37 @@ internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onC
                 }
                 val tab = pages.active
                 if (showGoals || tab == null) {
-                    val goals = snapshot?.goals.orEmpty().associateBy { it.id }
+                    val goals = (snapshot?.goals.orEmpty() + original.goals()).associateBy { it.id }
                     val ordered = orderedDictionaryGoals(order, goals.keys.toList())
                     Text(if (snapshot?.version.isNullOrBlank()) "Offline dictionary not installed" else
                         "${snapshot?.byWord?.size ?: 0} headwords · ${snapshot?.version}", style = MaterialTheme.typography.labelSmall)
                     Text("Coverage is dictionary availability, not learned vocabulary or test score.", style = MaterialTheme.typography.labelSmall)
                     TextButton(onClick = { showHidden = !showHidden }) { Text(if (showHidden) "Hide inactive goals" else "Show hidden goals (${hidden.size})") }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (originalError.isNotBlank()) item { Text(originalError,color=MaterialTheme.colorScheme.error) }
                         items(ordered.filter { showHidden || it !in hidden }, key = { it }) { id ->
                             val goal = goals.getValue(id)
                             Card(Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(10.dp)) {
                                     Text(goal.title, style = MaterialTheme.typography.titleMedium)
-                                    Text("${goal.available} definitions / ${goal.members.size} listed" +
+                                    Text(if (isOriginalLtwfGoal(id)) {
+                                        if (goal.pending) "Original source not downloaded"
+                                        else original.records(id).size.toString() + " original records · David Bullock"
+                                    } else  "${goal.available} definitions / ${goal.members.size} listed" +
                                         (goal.target?.let { " / $it target" } ?: "") + if (goal.pending) " · pending source" else "",
                                         style = MaterialTheme.typography.bodySmall)
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(enabled = goal.available > 0, onClick = { open(goal = id) }) { Text("Explore") }
-                                        TextButton(enabled = goal.available > 0, onClick = {
-                                            goal.members.filter { it in (snapshot?.byWord ?: emptyMap()) }.randomOrNull()?.let { open(it, id) }
-                                        }) { Text("Practice") }
+                                        if (isOriginalLtwfGoal(id)) {
+                                            if (goal.pending) TextButton(enabled = !originalBusy,onClick = { installOriginal() }) {
+                                                Text(if (originalBusy) "Downloading…" else "Download original")
+                                            } else TextButton(onClick = { open(goal = id) }) { Text("Explore") }
+                                            TextButton(onClick = { openOriginalSite() }) { Text("Website") }
+                                        } else {
+                                            TextButton(enabled = goal.available > 0, onClick = { open(goal = id) }) { Text("Explore") }
+                                            TextButton(enabled = goal.available > 0, onClick = {
+                                                goal.members.filter { it in (snapshot?.byWord ?: emptyMap()) }.randomOrNull()?.let { open(it, id) }
+                                            }) { Text("Practice") }
+                                        }
                                         TextButton(onClick = { saveOrder(moveDictionaryGoal(ordered, id, -1)) }, enabled = ordered.firstOrNull() != id) { Text("↑") }
                                         TextButton(onClick = { saveOrder(moveDictionaryGoal(ordered, id, 1)) }, enabled = ordered.lastOrNull() != id) { Text("↓") }
                                         TextButton(onClick = { toggleHidden(id) }) { Text(if (id in hidden) "Restore" else "Hide") }
@@ -202,7 +239,10 @@ internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onC
                 } else {
                     val current = snapshot ?: DictionarySnapshot.Empty
                     androidx.compose.runtime.key(tab.id) {
-                        DictionaryWordPage(tab, current, onUpdate = { updated -> savePages(pages.update(updated)) },
+                        if (isOriginalLtwfGoal(tab.goalId)) {
+                            LtwfWordPage(tab,original,onUpdate={ updated -> savePages(pages.update(updated)) },
+                                onOpen={ open(it,tab.goalId) },onWebsite={ openOriginalSite() })
+                        } else DictionaryWordPage(tab, current, onUpdate = { updated -> savePages(pages.update(updated)) },
                             onOpen = { open(it) }, onReview = { store.recordDictionaryPractice(it) })
                     }
                 }
@@ -390,6 +430,57 @@ private fun DictionaryGeminiPanel(word: String, onOpen: (String) -> Unit) {
         if (text.isNotBlank()) {
             Text("AI-generated · not reviewed",style = MaterialTheme.typography.labelSmall)
             text.lineSequence().filter { it.isNotBlank() }.forEach { DictionaryLinkedText(it,onOpen) }
+        }
+    }
+}
+
+
+@Composable
+private fun LtwfWordPage(tab: WordTab, original: LtwfOriginal, onUpdate: (WordTab) -> Unit,
+    onOpen: (String) -> Unit, onWebsite: () -> Unit) {
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = tab.scroll)
+    val latestTab by androidx.compose.runtime.rememberUpdatedState(tab)
+    val latestUpdate by androidx.compose.runtime.rememberUpdatedState(onUpdate)
+    LaunchedEffect(tab.id,tab.query) {
+        snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
+            if (index != latestTab.scroll) latestUpdate(latestTab.copy(scroll = index))
+        }
+    }
+    val prefix = dictionaryWord(tab.input)
+    val records = remember(original,tab.goalId,prefix) {
+        original.records(tab.goalId).filter { r -> prefix.isBlank() || r.aliases.any { it.startsWith(prefix) } }
+    }
+    val found = remember(original,tab.goalId,tab.query) { original.lookup(tab.query,tab.goalId) }
+    LazyColumn(state = listState, modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            Text(if (tab.goalId == LTWF_COURSE) "Original · 12 lessons" else "Original · defining dictionary",
+                style = MaterialTheme.typography.titleMedium)
+            Text("David Bullock · Learn These Words First · © 2014. Text source; illustrations remain on the original website.",
+                style = MaterialTheme.typography.labelSmall)
+            TextButton(onClick = onWebsite) { Text("Open illustrated lessons") }
+            OutlinedTextField(value = tab.input,onValueChange = { onUpdate(tab.copy(input=it.take(100))) },
+                label = { Text("Search original English") },singleLine = true,modifier = Modifier.fillMaxWidth())
+            Button(enabled = prefix.isNotBlank(),onClick = { onUpdate(tab.copy(query=prefix,scroll=0)) }) { Text("Open word") }
+            if (tab.query.isNotBlank() && found.isEmpty()) Text("Not found in the original text.")
+        }
+        items(found,key={ "detail-"+it.id }) { record ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Text(record.title,style=MaterialTheme.typography.titleMedium)
+                    Text(record.lesson?.let { "Lesson "+it+" · "+record.id.removePrefix("ltwf-l-") } ?: "Original index",
+                        style=MaterialTheme.typography.labelSmall)
+                    DictionaryLinkedText(record.displayText,onOpen)
+                }
+            }
+        }
+        if (tab.query.isBlank() || found.isEmpty() || prefix != tab.query) {
+            items(records,key={ "list-"+it.id }) { record ->
+                Row(Modifier.fillMaxWidth().clickable { onOpen(record.title) }.padding(8.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    Text(record.title,Modifier.weight(1f),color=MaterialTheme.colorScheme.primary)
+                    record.lesson?.let { Text("Lesson "+it,style=MaterialTheme.typography.labelSmall) }
+                }
+            }
         }
     }
 }
