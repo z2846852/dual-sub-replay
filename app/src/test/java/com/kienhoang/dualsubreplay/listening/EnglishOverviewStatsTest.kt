@@ -32,6 +32,21 @@ class EnglishOverviewStatsTest {
         assertEquals(50, days.last().accuracy)
     }
 
+    @Test fun yearCalendarRetainsOlderActivityAndCountsFourCategories() {
+        val date = "2026-04-01T16:00:00Z"
+        fun event(id: String, type: String) = JSONObject().put("id", id).put("type", type)
+            .put("created_at", date).put("line_id", "1").put("knowledge_id", "k")
+        val rows = listOf(check("a", date, "1"), check("b", date, "1", attempt = 2),
+            event("w", "knowledge_review"), event("w2", "knowledge_review"),
+            event("r", "recall_retention"), event("n", "raw_note"), event("n", "raw_note"),
+            event("old", "raw_note").put("deleted", true))
+        val year = OverviewStats.daily(rows, LocalDate.parse("2026-12-01"), 366)
+        assertEquals(366, year.size)
+        assertEquals(listOf(1, 1, 1, 1), year.single { it.date == "2026-04-02" }.calendarCounts())
+        assertEquals(listOf(0, 0, 0, 0), year.last().calendarCounts())
+        assertEquals(true, year.takeLast(30).all { it.calendarCounts().sum() == 0 })
+    }
+
     @Test fun groupsEventsByBeijingCalendarDay() {
         assertEquals("2026-12-02", OverviewStats.dateOf("2026-12-01T16:00:00Z"))
         assertNull(OverviewStats.dateOf("invalid"))

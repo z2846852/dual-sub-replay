@@ -1,0 +1,79 @@
+package com.kienhoang.dualsubreplay.listening
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.z2846852.mykit.FourQuadrantCalendar
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val calendarLabels = listOf("听力复述", "弱点复习", "隔天复查", "口语 Raw")
+private val calendarColors = listOf("#68c9fc", "#f2c775", "#bb9aef", "#65d9a8")
+
+@Composable
+internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
+    if (days.isEmpty()) {
+        Text("暂无练习记录", style = MaterialTheme.typography.bodySmall)
+        return
+    }
+    val byDate = remember(days) { days.associateBy { it.date } }
+    val categories = remember {
+        JSONArray(calendarLabels.indices.map { i ->
+            JSONObject().put("label", calendarLabels[i]).put("color", calendarColors[i])
+        })
+    }
+    val calendarData = remember(days) {
+        JSONArray(days.map { row ->
+            JSONObject().put("day", row.date).put("counts", JSONArray(row.calendarCounts()))
+        })
+    }
+    var selected by remember { mutableStateOf<String?>(null) }
+    var jumpCount by remember { mutableStateOf(0) }
+    val visibleDay = selected?.let(byDate::get) ?: days.last()
+    val activeDate = visibleDay.date
+    AndroidView(
+        factory = { FourQuadrantCalendar(it) },
+        modifier = Modifier.fillMaxWidth().height(252.dp).testTag("replay_practice_calendar"),
+        onReset = null,
+        onRelease = { view ->
+            view.onDaySelected = null
+            view.destroy()
+        },
+        update = { view ->
+            view.onDaySelected = { day -> if (day in byDate) selected = day }
+            val key = calendarData to jumpCount
+            if (view.tag != key) {
+                view.tag = key
+                view.setCalendar("最近 366 天", categories, calendarData, intArrayOf(2, 5, 10),
+                    selected = activeDate, focusLatest = selected == null,
+                    options = JSONObject().put("start", days.first().date).put("end", days.last().date)
+                        .put("help", "四种颜色对应四类练习；颜色越深，当天记录越多。左右滑动，点日期看详情。"))
+            } else view.selectDay(activeDate)
+        },
+    )
+    Text("按北京时间统计本地记录，不会触发同步。", style = MaterialTheme.typography.labelSmall)
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.testTag("replay_practice_calendar_details")) {
+        Text(activeDate, style = MaterialTheme.typography.titleSmall)
+        val tally = visibleDay.calendarCounts()
+        if (tally.sum() == 0) Text("当天没有这四类练习记录", style = MaterialTheme.typography.bodySmall)
+        else Text(calendarLabels.indices.joinToString("  ·  ") { i -> calendarLabels[i] + " " + tally[i] },
+            style = MaterialTheme.typography.bodySmall)
+        visibleDay.accuracy?.let { rate ->
+            Text("独立首次正确率 ${rate}% · ${visibleDay.independentChecks} 个样本", style = MaterialTheme.typography.labelSmall)
+        }
+        if (activeDate != days.last().date) TextButton(onClick = { selected = null; jumpCount++ }) { Text("看今天") }
+    }
+}

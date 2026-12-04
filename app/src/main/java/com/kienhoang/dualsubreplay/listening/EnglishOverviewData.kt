@@ -14,6 +14,7 @@ internal data class OverviewDay(
     val retestIds: Set<String>,
     val rawCount: Int,
 ) {
+    fun calendarCounts(): List<Int> = listOf(practicedIds.size, weaknessIds.size, retestIds.size, rawCount)
     val accuracy: Int? get() = if (independentChecks == 0) null else independentPasses * 100 / independentChecks
 }
 internal data class OverviewMaterial(val pack: ListeningPack, val passed: Int)
@@ -44,6 +45,7 @@ internal data class EnglishOverviewData(
     val cause7: CauseDistribution = CauseDistribution(emptyMap(),0,0),
     val cause14: CauseDistribution = CauseDistribution(emptyMap(),0,0),
     val cause30: CauseDistribution = CauseDistribution(emptyMap(),0,0),
+    val calendarDays: List<OverviewDay> = days,
 )
 internal object OverviewStats {
     fun dateOf(raw: String): String? = runCatching {

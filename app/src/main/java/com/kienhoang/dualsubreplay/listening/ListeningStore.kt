@@ -301,7 +301,8 @@ internal class ListeningStore(
         val active = activePersonalMaterials()
         val zone = ZoneId.of("Asia/Shanghai")
         val today = LocalDate.now(zone)
-        val days = OverviewStats.daily(events, today, 30)
+        val calendarDays = OverviewStats.daily(events, today, 366)
+        val days = calendarDays.takeLast(30)
         val current = days.last()
         val due = library.items.filter { it.due && it.reviewable }
         val retestDue = dueRetests().size
@@ -313,6 +314,7 @@ internal class ListeningStore(
         return EnglishOverviewData(
             today = today.toString(),
             days = days,
+            calendarDays = calendarDays,
             pendingUploads = events.count { !it.optBoolean("synced") },
             pendingDeletes = pendingDeletions().size,
             syncedRecords = events.count { it.optBoolean("synced") },

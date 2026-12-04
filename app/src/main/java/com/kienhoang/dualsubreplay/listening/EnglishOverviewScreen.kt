@@ -190,6 +190,9 @@ internal fun EnglishOverviewScreen(
                 }
             }
             item {
+                OverviewCard("练习日历") { ReplayPracticeCalendar(report.calendarDays) }
+            }
+            item {
                 OverviewCard("学习趋势") {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         listOf(7,14,30).forEach { n ->
