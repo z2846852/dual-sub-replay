@@ -1,7 +1,9 @@
 package com.kienhoang.dualsubreplay.listening
 
+import android.app.DatePickerDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
@@ -13,12 +15,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.z2846852.mykit.FourQuadrantCalendar
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
+import java.time.ZoneId
 
 private val calendarLabels = listOf("听力复述", "弱点复习", "隔天复查", "口语 Raw")
 private val calendarColors = listOf("#68c9fc", "#f2c775", "#bb9aef", "#65d9a8")
@@ -29,6 +34,7 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
         Text("暂无练习记录", style = MaterialTheme.typography.bodySmall)
         return
     }
+    val context = LocalContext.current
     val byDate = remember(days) { days.associateBy { it.date } }
     val categories = remember {
         JSONArray(calendarLabels.indices.map { i ->
@@ -66,7 +72,20 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
     )
     Text("按北京时间统计本地记录，不会触发同步。", style = MaterialTheme.typography.labelSmall)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.testTag("replay_practice_calendar_details")) {
-        Text(activeDate, style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = {
+                val day = LocalDate.parse(activeDate)
+                val zone = ZoneId.systemDefault()
+                DatePickerDialog(context, { _, year, month, date ->
+                    val picked = LocalDate.of(year, month + 1, date).toString()
+                    if (picked in byDate) selected = picked
+                }, day.year, day.monthValue - 1, day.dayOfMonth).apply {
+                    datePicker.minDate = LocalDate.parse(days.first().date).atStartOfDay(zone).toInstant().toEpochMilli()
+                    datePicker.maxDate = LocalDate.parse(days.last().date).atStartOfDay(zone).toInstant().toEpochMilli()
+                }.show()
+            }, modifier = Modifier.testTag("replay_practice_choose_date")) { Text("选择日期 · $activeDate") }
+            if (activeDate != days.last().date) TextButton(onClick = { selected = null; jumpCount++ }) { Text("看今天") }
+        }
         val tally = visibleDay.calendarCounts()
         if (tally.sum() == 0) Text("当天没有这四类练习记录", style = MaterialTheme.typography.bodySmall)
         else Text(calendarLabels.indices.joinToString("  ·  ") { i -> calendarLabels[i] + " " + tally[i] },
@@ -74,6 +93,5 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
         visibleDay.accuracy?.let { rate ->
             Text("独立首次正确率 ${rate}% · ${visibleDay.independentChecks} 个样本", style = MaterialTheme.typography.labelSmall)
         }
-        if (activeDate != days.last().date) TextButton(onClick = { selected = null; jumpCount++ }) { Text("看今天") }
     }
 }
