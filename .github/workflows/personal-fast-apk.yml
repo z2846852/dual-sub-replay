@@ -99,5 +99,5 @@ jobs:
           pathlib.Path('dist/update-info.json').write_text(json.dumps(data,indent=2)+'\n')
           pathlib.Path('dist/DualSub-Replay.apk.sha256').write_text(h+'  DualSub-Replay.apk\n')
           PY
-          gh release create "$tag" dist/DualSub-Replay.apk dist/DualSub-Replay.apk.sha256 dist/update-info.json dist/patches/*.patch --target "$GITHUB_SHA" --title "DualSub 个人版 $tag" --notes "单次编译，无模拟器等待。App 内可检查更新，支持跨版本差分，失败回退完整包。" --latest
+          gh release create "$tag" dist/DualSub-Replay.apk dist/DualSub-Replay.apk.sha256 dist/update-info.json dist/patches/*.patch --target "$GITHUB_SHA" --title "Replay $tag" --notes "单次编译，无模拟器等待。App 内可检查更新，支持跨版本差分，失败回退完整包。" --latest
           echo "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/DualSub-Replay.apk"
