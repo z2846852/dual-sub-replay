@@ -259,6 +259,7 @@ internal fun japaneseDictionaryNote(status: JapaneseDictionaryStatus): Int? =
 /** Actions the app root supplies to every selectable subtitle line. */
 internal class PhraseActions(
     val pause: () -> Unit = {},
+    val openEnglishWordDirectly: Boolean = false,
     /** Speaks the selection; [text] is what the speech engine reads, kana in place of kanji where known. */
     val pronounce: (text: String, translated: Boolean) -> Unit = { _, _ -> },
     /** Runs whenever the selected text changes, before any button is pressed, with the text to speak. */
@@ -384,6 +385,7 @@ internal fun BindPhraseActions(
         controller.actions =
             PhraseActions(
                 pause = webController::pause,
+                openEnglishWordDirectly = true,
                 pronounce = { text, translated ->
                     webController.pause()
                     pronouncer.speak(text, if (translated) target else source)
@@ -488,11 +490,23 @@ internal fun SelectableSubtitleText(
     fun dragTo(point: Offset) = drag.moveTo(point, layout, tokens) { range -> controller.select(owner, range) }
 
     val currentOnBlankTap by rememberUpdatedState(onBlankTap)
+    val openWord by rememberUpdatedState<(Int) -> Boolean> { index ->
+        if (controller.actions.openEnglishWordDirectly && languageCode?.substringBefore('-').equals("en", ignoreCase = true)) {
+            controller.clearAll()
+            onWordClick(phraseTap(text, tokens, index..index, segment, translated))
+            true
+        } else {
+            false
+        }
+    }
     val side = lineSideUnlessCentered(text, centered)
     Box(modifier.then(side)) {
         BasicText(
             text = shown,
-            modifier = side.selectableWords(controller, owner, tokens, { layout }, drag, ::dragTo) { currentOnBlankTap() },
+            modifier =
+                side.selectableWords(controller, owner, tokens, { layout }, drag, ::dragTo, { openWord(it) }) {
+                    currentOnBlankTap()
+                },
             style = style.inLineDirection().centeredIf(centered),
             maxLines = maxLines,
             overflow = overflow,
@@ -555,6 +569,7 @@ private fun Modifier.selectableWords(
     layout: () -> TextLayoutResult?,
     drag: SelectionDrag,
     dragTo: (Offset) -> Unit,
+    onWordTap: (Int) -> Boolean,
     onBlankTap: () -> Unit,
 ): Modifier =
     pointerInput(owner, tokens) {
@@ -563,6 +578,7 @@ private fun Modifier.selectableWords(
             onTap = { position ->
                 val index = layout()?.let { wordAt(tokens, it.characterAt(position)) } ?: -1
                 when {
+                    index >= 0 && onWordTap(index) -> Unit
                     index >= 0 -> controller.tap(owner, index)
                     controller.selection?.owner === owner -> controller.clear(owner)
                     else -> onBlankTap()

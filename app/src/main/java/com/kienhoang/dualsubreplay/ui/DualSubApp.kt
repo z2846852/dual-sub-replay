@@ -99,6 +99,7 @@ import com.kienhoang.dualsubreplay.data.SubtitleSegment
 import com.kienhoang.dualsubreplay.data.VideoKeys
 import com.kienhoang.dualsubreplay.data.WordTap
 import com.kienhoang.dualsubreplay.data.soundReplayClip
+import com.kienhoang.dualsubreplay.listening.DictionaryWorkspaceDialog
 import com.kienhoang.dualsubreplay.listening.ListeningGitHub
 import com.kienhoang.dualsubreplay.listening.ListeningScreen
 import com.kienhoang.dualsubreplay.listening.ListeningStore
@@ -186,6 +187,7 @@ fun DualSubApp(
         }
     }
     var showVocabulary by remember { mutableStateOf(false) }
+    var expandedDictionaryWord by rememberSaveable { mutableStateOf<String?>(null) }
     var showProgress by remember { mutableStateOf(false) }
     // The no-captions card's "Add a free Gemini key" opens Settings → AI assistant.
     var aiSettingsRequestId by remember { mutableLongStateOf(0L) }
@@ -330,10 +332,29 @@ fun DualSubApp(
         }
         // A setup link from the landing site or a chat asks before it changes anything.
         if (state.onboardingCompleted) PendingSetupDialog()
-        state.selectedLearningWord?.let { selection ->
-            SelectedWordDialog(selection, state, savedWords, viewModel, webController, pronouncer) {
-                viewModel.selectLearningWord(null)
-                wordSettingsRequestId++
+        val expandedWord = expandedDictionaryWord
+        if (expandedWord != null) {
+            DictionaryWorkspaceDialog(
+                store = listeningStore,
+                revision = 0,
+                initialWord = expandedWord,
+                onClose = { expandedDictionaryWord = null },
+            )
+        } else {
+            state.selectedLearningWord?.let { selection ->
+                SelectedWordDialog(
+                    selection,
+                    state,
+                    savedWords,
+                    viewModel,
+                    webController,
+                    pronouncer,
+                    onExpand = { expandedDictionaryWord = it },
+                    onOpenSettings = {
+                        viewModel.selectLearningWord(null)
+                        wordSettingsRequestId++
+                    },
+                )
             }
         }
         if (showVocabulary) {
@@ -386,6 +407,7 @@ private fun SelectedWordDialog(
     viewModel: AppViewModel,
     webController: YouTubeWebController,
     pronouncer: WordPronouncer,
+    onExpand: (String) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     androidx.compose.runtime.key(selection) {
@@ -421,13 +443,14 @@ private fun SelectedWordDialog(
                 },
             )
         }
+        val englishWord = !selection.isPhrase && selection.wordLanguage.substringBefore('-').equals("en", ignoreCase = true)
         WordLearningDialog(
             selection = selection,
             existingWord = existingWord,
             deck = deck,
             namedDecks = namedDecks,
             onDeckChange = { deck = it },
-            autoPronounce = state.autoPronounce,
+            autoPronounce = state.autoPronounce && (!englishWord || state.playbackPaused),
             onTranslateWord = { viewModel.translateSelection(selection) },
             onMeaningInContext = { viewModel.meaningInContext(selection) },
             onSave = { meaning, online ->
@@ -435,13 +458,20 @@ private fun SelectedWordDialog(
                 rememberDeck(context, selection.wordLanguage, deck)
             },
             onSpeak = {
-                webController.pause()
+                if (!englishWord) webController.pause()
                 pronouncer.speak(spokenText(selection.token.text, selection.token.startIndex, selection.parts), selection.wordLanguage)
             },
             speechMessage = pronouncer.message,
             onSpeechSettings = if (pronouncer.showSpeechSettings) pronouncer::openSpeechSettings else null,
             onDismiss = { viewModel.selectLearningWord(null) },
             onOpenSettings = onOpenSettings,
+            onExpandToWorkspace =
+                if (englishWord) {
+                    { onExpand(selection.token.baseForm?.takeIf { it.isNotBlank() } ?: selection.token.text) }
+                } else {
+                    null
+                },
+            learningEvidence = { if (englishWord) SubtitleWordEvidence(selection, savedWords) },
             onSpeakPart = { part ->
                 webController.pause()
                 pronouncer.speak(spokenWord(part.text, part.reading), selection.wordLanguage)

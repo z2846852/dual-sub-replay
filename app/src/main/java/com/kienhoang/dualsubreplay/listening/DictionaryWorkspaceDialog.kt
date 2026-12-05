@@ -84,9 +84,21 @@ private fun encodeTabs(state: WordTabs): String = JSONObject().put("active", sta
 private fun newWordTab(input: String = "", goal: String = "") =
     WordTab(UUID.randomUUID().toString(), input, dictionaryWord(input), goal)
 
+@Composable
+internal fun DictionaryWorkspaceDialog(
+    store: ListeningStore,
+    revision: Int,
+    onClose: () -> Unit,
+) = DictionaryWorkspaceDialog(store, revision, initialWord = null, onClose = onClose)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onClose: () -> Unit) {
+internal fun DictionaryWorkspaceDialog(
+    store: ListeningStore,
+    revision: Int,
+    initialWord: String?,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("dictionary_workspace", Context.MODE_PRIVATE) }
     var data by remember { mutableStateOf<DictionarySnapshot?>(null) }
@@ -123,6 +135,12 @@ internal fun DictionaryWorkspaceDialog(store: ListeningStore, revision: Int, onC
     fun savePages(next: WordTabs) {
         pages = next
         prefs.edit().putString("tabs", encodeTabs(next)).apply()
+    }
+    LaunchedEffect(initialWord) {
+        initialWord?.takeIf { it.isNotBlank() }?.let {
+            savePages(pages.openExternalWord(newWordTab(it)))
+            showGoals = false
+        }
     }
     fun open(input: String = "", goal: String = "") {
         val tab = newWordTab(input, goal)

@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -54,6 +55,8 @@ internal fun WordLearningDialog(
     onMeaningInContext: suspend () -> ContextMeaning = { ContextMeaning.None },
     /** More → Word card settings: opens Settings at Word learning; hidden when null. */
     onOpenSettings: (() -> Unit)? = null,
+    onExpandToWorkspace: (() -> Unit)? = null,
+    learningEvidence: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
     val word = remember(selection) { WordMeaningState(existingWord?.meaning.orEmpty(), readMeaningInContextFirst(context)) }
@@ -88,14 +91,20 @@ internal fun WordLearningDialog(
             }
         }
     }
-    Dialog(onDismissRequest = onDismiss) {
+    WordCardContainer(onDismiss, halfScreen = onExpandToWorkspace != null) {
         Surface(
             modifier = Modifier.testTag("word_learning_dialog"),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 6.dp,
         ) {
-            Column(Modifier.heightIn(max = 560.dp)) {
+            val bodySize =
+                if (onExpandToWorkspace != null) {
+                    Modifier.fillMaxWidth().height((LocalConfiguration.current.screenHeightDp * 0.46f).dp)
+                } else {
+                    Modifier.heightIn(max = 560.dp)
+                }
+            Column(bodySize) {
                 Column(
                     Modifier
                         .weight(1f, fill = false)
@@ -103,7 +112,7 @@ internal fun WordLearningDialog(
                         .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    WordCardHeader(selection.token.text, onSpeak, onDismiss)
+                    WordCardHeader(selection.token.text, onSpeak, onDismiss, onExpandToWorkspace)
                     Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val openCharacter = characterPage
                         if (openCharacter != null) {
@@ -111,6 +120,7 @@ internal fun WordLearningDialog(
                             return@Column
                         }
                         WordMeaningSection(word, selection, enabled = !saving.saving) { saving.saved = false }
+                        learningEvidence()
                         WordCardDetails(selection, speechMessage, onSpeechSettings)
                         CharacterSection(selection) { characterPage = it }
                         GrammarExplanations(selection)
@@ -130,6 +140,24 @@ internal fun WordLearningDialog(
                 if (characterPage == null) WordCardBottom(selection, word, saving, send, save, onDismiss, onOpenSettings)
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WordCardContainer(
+    onDismiss: () -> Unit,
+    halfScreen: Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (halfScreen) {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            scrimColor = androidx.compose.ui.graphics.Color.Transparent,
+        ) { content() }
+    } else {
+        Dialog(onDismissRequest = onDismiss, content = content)
     }
 }
 
@@ -409,12 +437,18 @@ private fun WordCardHeader(
     title: String,
     onSpeak: () -> Unit,
     onDismiss: () -> Unit,
+    onExpandToWorkspace: (() -> Unit)?,
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f, fill = false))
             IconButton(onClick = onSpeak, modifier = Modifier.testTag("pronounce_word")) {
                 Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = stringResource(R.string.practice_pronounce))
+            }
+        }
+        onExpandToWorkspace?.let { expand ->
+            TextButton(onClick = expand, modifier = Modifier.align(Alignment.Top).testTag("expand_word_card")) {
+                Text(stringResource(R.string.subtitle_word_expand))
             }
         }
         IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.Top).testTag("close_word_card")) {

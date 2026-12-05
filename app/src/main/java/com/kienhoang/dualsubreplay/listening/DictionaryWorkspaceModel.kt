@@ -7,6 +7,11 @@ internal data class WordTabs(val tabs: List<WordTab> = emptyList(), val activeId
         require(tabs.none { it.id == tab.id })
         return WordTabs(tabs + tab, tab.id)
     }
+    fun openExternalWord(tab: WordTab): WordTabs {
+        val matching = tabs.lastOrNull { it.goalId.isBlank() && it.query == tab.query }
+        return if (matching == null) open(tab) else select(matching.id)
+    }
+
     fun select(id: String): WordTabs = if (tabs.any { it.id == id }) copy(activeId = id) else this
     fun update(tab: WordTab): WordTabs = copy(tabs = tabs.map { if (it.id == tab.id) tab else it })
     fun close(ids: Set<String>, preferred: String = ""): WordTabs {

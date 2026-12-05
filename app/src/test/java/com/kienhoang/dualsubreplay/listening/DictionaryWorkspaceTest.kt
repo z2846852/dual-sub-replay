@@ -21,6 +21,19 @@ class DictionaryWorkspaceTest {
         assertEquals(1, state.tabs.size)
         assertNull(state.close(setOf("2")).active)
     }
+    @Test
+    fun openedCaptionWordReusesExistingTabWithoutLosingItsPosition() {
+        val old =
+            WordTabs()
+                .open(WordTab("figure", "figure", "figure", scroll = 12))
+                .open(WordTab("second", "second", "second"))
+        val opened = old.openExternalWord(WordTab("fresh", "figure", "figure"))
+        assertEquals(2, opened.tabs.size)
+        assertEquals("figure", opened.activeId)
+        assertEquals(12, opened.active?.scroll)
+        assertEquals(3, opened.openExternalWord(WordTab("new", "grow", "grow")).tabs.size)
+    }
+
     @Test fun goalOrderingRetainsNewGoalsAndRemovesMissingIds() {
         assertEquals(listOf("b","a","c"), orderedDictionaryGoals(listOf("b","obsolete"), listOf("a","b","c")))
         assertEquals(listOf("a","c","b"), moveDictionaryGoal(listOf("a","b","c"), "b", 1))

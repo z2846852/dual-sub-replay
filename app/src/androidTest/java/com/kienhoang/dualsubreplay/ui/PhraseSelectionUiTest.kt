@@ -67,11 +67,13 @@ class PhraseSelectionUiTest {
         buttons: Set<TapBarButton> = TapBarButton.entries.filterTo(LinkedHashSet()) { it.inBarByDefault },
         anki: Boolean = false,
         ankiPickedFromList: () -> Boolean = { false },
+        directWordCard: Boolean = false,
     ) {
         val controller = PhraseSelectionController()
         controller.actions =
             PhraseActions(
                 pause = { pauses++ },
+                openEnglishWordDirectly = directWordCard,
                 pronounce = { text, isTranslated -> spoken += text to isTranslated },
                 openGoogleTranslate = { text -> googleOpened += text },
                 translate = { text, isTranslated ->
@@ -140,6 +142,15 @@ class PhraseSelectionUiTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun englishWordOpensCardDirectlyWithoutPausing() {
+        showCard(directWordCard = true)
+        tapWord(original, "looking")
+        assertEquals("looking", taps.single().token.text)
+        assertEquals(0, pauses)
+        assertEquals(0, compose.onAllNodesWithTag("phrase_action_bar").fetchSemanticsNodes().size)
     }
 
     /** Taps the character at [index] of the subtitle line [text]. */
