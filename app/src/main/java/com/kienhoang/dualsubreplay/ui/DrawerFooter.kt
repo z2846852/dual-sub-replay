@@ -42,6 +42,7 @@ internal fun DrawerFooter(beforeOpen: suspend () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var showLicense by remember { mutableStateOf(false) }
     var showReport by remember { mutableStateOf(false) }
+    var showCrashHistory by remember { mutableStateOf(false) }
     val loadingLicense = stringResource(R.string.navigation_loading_license)
     val uriHandler = LocalUriHandler.current
     CheckForUpdatesRow(onOpen = { scope.launch { beforeOpen() } })
@@ -57,6 +58,18 @@ internal fun DrawerFooter(beforeOpen: suspend () -> Unit = {}) {
         FooterLinkText(stringResource(R.string.report_problem_title))
     }
     if (showReport) ReportProblemDialog(onDismiss = { showReport = false })
+    TextButton(
+        onClick = {
+            scope.launch {
+                beforeOpen()
+                showCrashHistory = true
+            }
+        },
+        modifier = Modifier.padding(start = 4.dp).testTag("last_crash_log"),
+    ) {
+        FooterLinkText(if (context.resources.configuration.locales[0].language == "zh") "上次闪退日志" else "Last crash log")
+    }
+    if (showCrashHistory) CrashHistoryDialog(onDismiss = { showCrashHistory = false })
     Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(
             onClick = {
