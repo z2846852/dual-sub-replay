@@ -8,8 +8,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -269,18 +267,6 @@ internal fun DictionaryWorkspaceDialog(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DictionaryLinkedText(value: String, open: (String) -> Unit) {
-    val tokens = Regex("[A-Za-z]+(?:['-][A-Za-z]+)*|[^A-Za-z\\s]+").findAll(value).map { it.value }.toList()
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        tokens.forEach { token ->
-            val link = token.firstOrNull()?.isLetter() == true
-            Text(token, color = if (link) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                modifier = if (link) Modifier.clickable { open(token) } else Modifier)
-        }
-    }
-}
 @Composable
 private fun DictionaryWordPage(tab: WordTab, snapshot: DictionarySnapshot, onUpdate: (WordTab) -> Unit, onOpen: (String) -> Unit, onReview: (DictionaryPractice) -> Unit) {
     val entries = snapshot.lookup(tab.query)
