@@ -53,34 +53,40 @@ internal class ListeningNaturalVoice(context: Context) {
             .digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) } + ".mp3"
 
-    suspend fun cachedOrDownload(text: String): File? = downloadLock.withLock {
+    suspend fun cachedOrDownload(text: String): File? = cachedOrDownloadWithReason(text) {}
+
+    suspend fun cachedOrDownloadWithReason(text: String, onFailureReason: (String) -> Unit): File? = downloadLock.withLock {
         withContext(Dispatchers.IO) {
-        if (text.isBlank() || text.length > MAX_GOOGLE_SPEECH_CHARS) return@withContext null
+        fun fail(reason: String): File? { onFailureReason(reason); return null }
+        if (text.isBlank() || text.length > MAX_GOOGLE_SPEECH_CHARS) return@withContext fail("片段为空或超过长度限制")
         val target = File(folder, filename(text))
         if (validMp3(target)) {
             target.setLastModified(System.currentTimeMillis())
             return@withContext target
         }
-        folder.mkdirs()
+        if (!folder.isDirectory && !folder.mkdirs() && !folder.isDirectory)
+            return@withContext fail("无法建立本机音频目录")
         // Avoid creating files on a nearly full device. Existing audio is never deleted on a sync.
-        if (folder.usableSpace < 128L * 1024 * 1024) return@withContext null
+        if (folder.usableSpace < 128L * 1024 * 1024) return@withContext fail("本机可用空间不足 128 MB")
         val temp = File(folder, target.nameWithoutExtension + ".part")
         val ok = try {
-            google.record(text, "en", temp)
+            google.recordWithReason(text, "en", temp, onFailureReason)
         } catch (cancelled: CancellationException) {
             temp.delete()
             throw cancelled
         } catch (_: Exception) {
+            onFailureReason("保存音频时发生本机错误")
             false
         }
         if (!ok || !validMp3(temp)) {
             temp.delete()
+            if (ok) onFailureReason("下载文件不是可用 MP3")
             return@withContext null
         }
         val saved = temp.renameTo(target)
         if (!saved) {
             temp.delete()
-            return@withContext null
+            return@withContext fail("音频已下载，但无法保存到本机")
         }
         target
         }

@@ -82,6 +82,7 @@ internal fun DictionaryOfflineDialog(goal: String, cards: List<DictionaryStudyCa
     }
     var ready by remember { mutableIntStateOf(0) }
     var failed by remember { mutableIntStateOf(0) }
+    var failureDetail by remember { mutableStateOf("") }
     var bytes by remember { mutableLongStateOf(0L) }
     var pagesReady by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("Checking local files…") }
@@ -110,26 +111,35 @@ internal fun DictionaryOfflineDialog(goal: String, cards: List<DictionaryStudyCa
                 LinearProgressIndicator(progress = { if (total == 0) 0f else ready.toFloat() / total }, modifier = Modifier.fillMaxWidth())
                 if (groups.isNotEmpty()) Text("Original page bundles verified this run: " + pagesReady + "/" + groups.size)
                 if (failed > 0) Text("Failed this run: " + failed + " · retry missing files only", color = MaterialTheme.colorScheme.error)
+                if (failureDetail.isNotBlank()) Text(failureDetail, color = MaterialTheme.colorScheme.error)
                 Text(status)
                 Text("Saved MP3s are permanent app data, not temporary cache. Reopening or updating Replay does not clear them. Uninstalling or clearing app data removes them.", style = MaterialTheme.typography.bodySmall)
                 Button(enabled = texts != null && job == null, onClick = {
                     val items = texts.orEmpty()
                     job = scope.launch {
                         failed = 0
+                        failureDetail = ""
                         pagesReady = 0
                         try {
                             var consecutive = 0
                             refresh(items)
-                            for (text in items) {
+                            for ((index, text) in items.withIndex()) {
                                 ensureActive()
                                 if (withContext(Dispatchers.IO) { voice.cached(text) } != null) continue
                                 status = "Downloading Google audio " + (ready + 1) + "/" + items.size
-                                val file = voice.cachedOrDownload(text)
+                                var reason = ""
+                                val file = voice.cachedOrDownloadWithReason(text) { reason = it }
                                 if (file != null) {
                                     ready++; bytes += file.length(); consecutive = 0
                                 } else {
                                     failed++; consecutive++
-                                    if (consecutive >= 3) break
+                                    // Keep the initiating reason if later clips only hit cooldown.
+                                    if (failureDetail.isEmpty() || !reason.contains("暂时冷却"))
+                                        failureDetail = "第 ${index + 1} 段：${reason.ifBlank { "未知下载错误" }}"
+                                    if (consecutive >= 3 || reason.contains("HTTP 429") || reason.contains("本机可用空间不足")) {
+                                        consecutive = 3
+                                        break
+                                    }
                                 }
                                 delay(350)
                             }

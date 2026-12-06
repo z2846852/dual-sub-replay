@@ -103,9 +103,7 @@ private sealed interface SpeechReply {
         val bytes: ByteArray,
     ) : SpeechReply
 
-    data object NoAudio : SpeechReply
-
-    data object Down : SpeechReply
+    data class Failure(val reason: String, val unavailable: Boolean) : SpeechReply
 }
 
 /**
@@ -117,6 +115,7 @@ internal class GoogleSpeechHealth(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     @Volatile private var downSince: Long? = null
+    @Volatile private var lastFailure: String = ""
 
     @Volatile var preferred = 0
         private set
@@ -132,9 +131,12 @@ internal class GoogleSpeechHealth(
 
     fun isResting(): Boolean = downSince?.let { now() - it < restMs } == true
 
-    fun markDown() {
+    fun markDown(reason: String = "") {
+        lastFailure = reason
         downSince = now()
     }
+
+    fun cooldownReason(): String = lastFailure
 
     fun markUp(endpoint: Int) {
         downSince = null
@@ -167,15 +169,22 @@ class GoogleWebSpeech internal constructor(
      * Writes Google's MP3 of [text] in [language] to [file], trying each address; false when Google has
      * no voice for it, or no address answered (then the next words skip Google for a while).
      */
-    suspend fun record(
+    suspend fun record(text: String, language: String, file: File): Boolean =
+        recordWithReason(text, language, file) {}
+
+    internal suspend fun recordWithReason(
         text: String,
         language: String,
         file: File,
+        onFailureReason: (String) -> Unit,
     ): Boolean {
-        val googleLanguage = googleSpeechLanguage(language) ?: return false
-        if (text.isBlank() || text.trim().length > MAX_GOOGLE_SPEECH_CHARS || health.isResting()) return false
+        fun fail(reason: String): Boolean { onFailureReason(reason); return false }
+        val googleLanguage = googleSpeechLanguage(language) ?: return fail("Google 不支持此语音语言")
+        if (text.isBlank() || text.trim().length > MAX_GOOGLE_SPEECH_CHARS) return fail("语音片段为空或超过长度限制")
+        if (health.isResting()) return fail("Google 语音暂时冷却" + health.cooldownReason().takeIf { it.isNotBlank() }?.let { "；上次：" + it }.orEmpty())
         val endpoints = GoogleSpeechEndpoint.entries
         var answered = false
+        val failures = mutableListOf<String>()
         for (index in googleClientOrder(health.preferred, endpoints.size)) {
             val request =
                 Request
@@ -186,15 +195,24 @@ class GoogleWebSpeech internal constructor(
             when (val reply = download(request)) {
                 is SpeechReply.Audio -> {
                     health.markUp(index)
-                    return withContext(Dispatchers.IO) { runCatching { file.writeBytes(reply.bytes) }.isSuccess }
+                    val written = withContext(Dispatchers.IO) { runCatching { file.writeBytes(reply.bytes) }.isSuccess }
+                    return if (written) true else fail("已收到音频，但写入本机文件失败")
                 }
-                SpeechReply.NoAudio -> answered = true
-                SpeechReply.Down -> Unit
+                is SpeechReply.Failure -> {
+                    failures.add(reply.reason)
+                    answered = answered || !reply.unavailable
+                    // Respect explicit service throttling. Do not retry the same audio across hosts.
+                    if (reply.reason == "HTTP 429：请求过于频繁") {
+                        health.markDown(reply.reason)
+                        return fail(reply.reason)
+                    }
+                }
             }
         }
         // An address that answered without audio has no voice for this text; that is not an outage.
-        if (!answered) health.markDown()
-        return false
+        val reasons = failures.distinct().joinToString(" / ").ifBlank { "没有可用音频" }
+        if (!answered) health.markDown(reasons)
+        return fail(reasons)
     }
 
     private suspend fun download(request: Request): SpeechReply =
@@ -207,7 +225,7 @@ class GoogleWebSpeech internal constructor(
                         call: Call,
                         error: IOException,
                     ) {
-                        if (continuation.isActive) continuation.resume(SpeechReply.Down)
+                        if (continuation.isActive) continuation.resume(SpeechReply.Failure(googleSpeechNetworkReason(error), true))
                     }
 
                     override fun onResponse(
@@ -222,11 +240,30 @@ class GoogleWebSpeech internal constructor(
         }
 
     private fun readSpeechReply(response: Response): SpeechReply {
-        if (isBlockedGoogleStatus(response.code) || response.code >= 500) return SpeechReply.Down
-        val stream = response.body?.byteStream()
-        val bytes = if (!response.isSuccessful || stream == null) null else runCatching { readBytesWithLimit(stream) }.getOrNull()
-        return bytes?.takeIf(::looksLikeMp3)?.let(SpeechReply::Audio) ?: SpeechReply.NoAudio
+        if (!response.isSuccessful) return SpeechReply.Failure(
+            googleSpeechHttpReason(response.code), isBlockedGoogleStatus(response.code) || response.code >= 500,
+        )
+        val stream = response.body?.byteStream() ?: return SpeechReply.Failure("Google 回传空音频", false)
+        val bytes = try { readBytesWithLimit(stream) }
+        catch (error: IOException) { return SpeechReply.Failure(googleSpeechNetworkReason(error), true) }
+        return bytes?.takeIf(::looksLikeMp3)?.let(SpeechReply::Audio)
+            ?: SpeechReply.Failure("Google 回传的不是可用 MP3", false)
     }
+}
+
+internal fun googleSpeechHttpReason(code: Int): String = when (code) {
+    403 -> "HTTP 403：Google 拒绝请求"
+    429 -> "HTTP 429：请求过于频繁"
+    in 500..599 -> "HTTP $code：Google 服务异常"
+    else -> "HTTP $code"
+}
+
+internal fun googleSpeechNetworkReason(error: IOException): String = when (error) {
+    is java.net.UnknownHostException -> "DNS：找不到 Google 域名"
+    is java.io.InterruptedIOException -> "连接或读取超时"
+    is javax.net.ssl.SSLException -> "与 Google 的 TLS 连接失败"
+    is java.net.ConnectException -> "无法连接 Google"
+    else -> "下载时网络连接中断"
 }
 
 /** The whole of [input], or null once it passes [maxBytes]. */
