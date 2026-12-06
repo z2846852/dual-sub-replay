@@ -163,10 +163,13 @@ fun DualSubApp(
             com.kienhoang.dualsubreplay.data.ReplayCrashLog.read(listeningContext)
         }
         val navigation = replayNavigationPreferences(listeningContext)
-        val marker = report.forClipboard().hashCode().toString()
-        if (report.available && marker != navigation.getString("seen_crash", null)) {
+        val marker = report.identity
+        val seen = navigation.getString("seen_crash", null)
+        if (marker != null && marker != seen) {
             navigation.edit().putString("seen_crash", marker).apply()
-            startupCrash = true
+            if (seen != report.legacyIdentity && seen != report.forClipboard().hashCode().toString()) {
+                startupCrash = true
+            }
         }
         crashChecked = true
     }

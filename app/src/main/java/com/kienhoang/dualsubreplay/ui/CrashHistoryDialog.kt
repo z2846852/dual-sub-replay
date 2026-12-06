@@ -32,11 +32,12 @@ internal fun CrashHistoryDialog(onDismiss: () -> Unit, onGoHome: (() -> Unit)? =
         value = withContext(Dispatchers.IO) { ReplayCrashLog.read(context) }
     }
     var copied by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     val current = report
     val shown =
         when {
             current == null -> if (chinese) "正在读取手机上的记录…" else "Reading local records…"
-            current.available -> current.forClipboard()
+            current.available -> if (expanded) current.forClipboard() else current.summary()
             chinese -> "没找到闪退记录。旧版本若未记录堆栈，就无法补回；以后若再次闪退，可回来复制日志。"
             else -> "No crash recorded. An older version's missing stack cannot be recovered here."
         }
@@ -44,8 +45,16 @@ internal fun CrashHistoryDialog(onDismiss: () -> Unit, onGoHome: (() -> Unit)? =
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            SelectionContainer {
-                Text(shown, modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()))
+            androidx.compose.foundation.layout.Column {
+                SelectionContainer {
+                    Text(shown, modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()))
+                }
+                if (current?.available == true && current.summary() != current.forClipboard()) {
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(if (expanded) { if (chinese) "收起详情" else "Hide details" }
+                        else { if (chinese) "查看详细堆栈" else "Show details" })
+                    }
+                }
             }
         },
         confirmButton = {

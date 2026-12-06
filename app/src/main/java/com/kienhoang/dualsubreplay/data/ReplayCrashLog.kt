@@ -14,14 +14,49 @@ internal data class LastCrashReport(
     val savedStack: String?,
     val exitRecord: String?,
 ) {
-    val available: Boolean get() = savedStack != null || exitRecord != null
-    fun forClipboard(): String = listOfNotNull(savedStack, exitRecord).joinToString("\n\n")
+    // The local stack is more useful than Android's exit reason for the same Java crash.
+    private val savedTime = crashReportTime(savedStack, "Crash at ")
+    private val exitTime = crashReportTime(exitRecord, "")
+    private val latest: String? = when {
+        savedStack == null -> exitRecord
+        exitRecord == null || exitTime == null -> savedStack
+        savedTime == null -> exitRecord
+        exitTime <= savedTime -> savedStack
+        exitRecord.contains("\nJava crash ·") && exitTime.toEpochMilli() - savedTime.toEpochMilli() <= 5_000 -> savedStack
+        else -> exitRecord
+    }
+    val available: Boolean get() = latest != null
+    val identity: String? get() = latest?.let { crashReportTime(it, if (it === savedStack) "Crash at " else "")?.toString() ?: it.hashCode().toString() }
+    // Compatibility with the previous popup marker, which hashed both sources together.
+    val legacyIdentity: String get() = listOfNotNull(savedStack, exitRecord).joinToString("\n\n").hashCode().toString()
+    fun forClipboard(): String = latest.orEmpty()
+    fun summary(): String {
+        val lines = forClipboard().lineSequence().toList()
+        if (latest !== savedStack) return forClipboard()
+        return (lines.take(2) + listOf("") + lines.drop(2).filter { line ->
+            line.isNotBlank() && (!line.first().isWhitespace() || line.trimStart().startsWith("Regex error index:"))
+        }.take(5)).joinToString("\n").trim()
+    }
+}
+
+private fun crashReportTime(report: String?, prefix: String): Instant? =
+    report?.lineSequence()?.drop(1)?.firstOrNull()
+        ?.removePrefix(prefix)?.let { runCatching { Instant.parse(it) }.getOrNull() }
+
+private fun uniqueCrashFrames(frames: Array<StackTraceElement>, outer: Array<StackTraceElement>?): List<StackTraceElement> {
+    if (outer == null) return frames.take(12)
+    var common = 0
+    while (common < frames.size && common < outer.size &&
+        frames[frames.lastIndex - common] == outer[outer.lastIndex - common]) common++
+    return frames.take(frames.size - common).take(12)
+
 }
 
 /** No exception message or user content: bounded class names and code locations only. */
 internal fun safeReplayCrashStack(error: Throwable): String =
     buildString {
         var next: Throwable? = error
+        var outer: Array<StackTraceElement>? = null
         repeat(3) {
             val cause = next ?: return@buildString
             appendLine(crashSymbol(cause.javaClass.name))
@@ -29,7 +64,8 @@ internal fun safeReplayCrashStack(error: Throwable): String =
                 // Do not log pattern or exception message (they can contain user input).
                 appendLine("  Regex error index: ${cause.index}")
             }
-            cause.stackTrace.take(24).forEach { frame ->
+            val frames = cause.stackTrace
+            uniqueCrashFrames(frames, outer).forEach { frame ->
                 append("  at ")
                 append(crashSymbol(frame.className))
                 append('.')
@@ -40,6 +76,7 @@ internal fun safeReplayCrashStack(error: Throwable): String =
                 append(frame.lineNumber)
                 appendLine(')')
             }
+            outer = frames
             next = cause.cause?.takeUnless { it === cause || it === error }
         }
     }.take(24_000)
