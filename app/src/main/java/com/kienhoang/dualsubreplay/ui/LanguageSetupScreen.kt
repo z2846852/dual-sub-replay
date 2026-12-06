@@ -48,7 +48,7 @@ fun LanguageSetupScreen(
     var searchQuery by remember { mutableStateOf("") }
     val interfaceLocale = currentInterfaceLocale()
     // The picker shows catalog names in the interface language and searches both names.
-    val choices = TranslationLanguages.all.map { LanguageChoice(it.code, it.name) }
+    val choices = TranslationLanguages.all.filter { it.code in setOf("en", "zh") }.map { LanguageChoice(it.code, it.name) }
     val nativeTitle = stringResource(R.string.onboarding_language_native_title)
     val learningTitle = stringResource(R.string.onboarding_language_learning_title)
 

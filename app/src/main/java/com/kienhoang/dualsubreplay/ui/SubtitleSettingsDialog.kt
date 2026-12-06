@@ -428,7 +428,8 @@ private fun showLanguagePickerIfOpen(
 ): Boolean {
     val mode = picker.mode ?: return false
     val interfaceLocale = currentInterfaceLocale()
-    val translationChoices = TranslationLanguages.all.map { LanguageChoice(it.code, languageDisplayName(it.code, interfaceLocale)) }
+    val translationChoices = TranslationLanguages.all.filter { it.code in setOf("en", "zh") }
+        .map { LanguageChoice(it.code, languageDisplayName(it.code, interfaceLocale)) }
     LanguagePickerDialog(
         title =
             stringResource(
@@ -964,8 +965,7 @@ internal fun SubtitleSettingsDialog(
                 Column(Modifier.fillMaxWidth().settingAnchor("caption_format")) {
                     CaptionFormatSettings(captionFormat, onCaptionFormatChange)
                 }
-                SettingsSectionDivider()
-                ThirdLineSettings(thirdLine, onThirdLineChange, languagePicker::open)
+                // Replay is a two-language learning tool; no third subtitle setting.
             },
             layout = {
                 Column(Modifier.fillMaxWidth().settingAnchor("portrait_panel_position")) {

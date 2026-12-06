@@ -46,7 +46,7 @@ data class DualSubUiState(
      */
     val subtitlesClosedByUser: Boolean = false,
     val sourcePreference: String = "auto",
-    val targetLanguage: String = "vi",
+    val targetLanguage: String = "zh",
     /** Settings → Subtitle text → Third subtitle line: one more translation under each subtitle; off by default. */
     val thirdLineEnabled: Boolean = false,
     /** The third line's language, remembered while the line is off; null until one is picked. */

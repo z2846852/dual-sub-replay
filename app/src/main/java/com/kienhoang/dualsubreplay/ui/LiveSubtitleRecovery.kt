@@ -52,6 +52,17 @@ internal fun liveTranslationKey(
     return LiveTranslationKey(videoId, language, target, text)
 }
 
+/** Apply the same fixed pair as the stored transcript, regardless of old target preferences. */
+internal fun replayLiveTranslationKey(
+    sample: LiveCaptionSample?,
+    videoId: String,
+    hideSoundCues: Boolean = false,
+): LiveTranslationKey? {
+    val key = liveTranslationKey(sample, videoId, "zh", hideSoundCues) ?: return null
+    val target = TranslationLanguages.replaySubtitleTarget(key.language) ?: return null
+    return key.copy(target = target)
+}
+
 /** Revision numbers may change without the displayed words changing. */
 internal class LiveTranslationGate {
     var key: LiveTranslationKey? = null

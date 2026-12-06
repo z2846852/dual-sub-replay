@@ -188,6 +188,17 @@ object TranslationLanguages {
     fun displayName(code: String?): String =
         find(code)?.name ?: code.orEmpty().uppercase().ifBlank { "Unknown" }
 
+    /** Replay's subtitle learning pair is independent of the general translation catalog. */
+    fun isReplaySubtitleLanguage(code: String): Boolean = normalize(code) in setOf("zh", "en")
+
+    /** A Chinese original always learns English, and an English original always gets Chinese. */
+    fun replaySubtitleTarget(source: String): String? =
+        when (normalize(source)) {
+            "zh" -> "en"
+            "en" -> "zh"
+            else -> null
+        }
+
     fun isSupported(code: String): Boolean = find(code) != null
 
     /** [code] has an on-device model, so the video can move off Google when Google fails. */

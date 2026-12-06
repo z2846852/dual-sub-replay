@@ -294,8 +294,8 @@ class AppViewModel internal constructor(
                 originalVisibility = storedCaptionVisibility(preferences.getString(ORIGINAL_VISIBILITY, null)),
                 translatedVisibility = storedCaptionVisibility(preferences.getString(TRANSLATED_VISIBILITY, null)),
                 studyPlayMode = storedStudyPlayMode(preferences.getString(STUDY_PLAY_MODE_PREFERENCE, null)),
-                thirdLineEnabled = preferences.getBoolean(THIRD_LINE_ENABLED_PREFERENCE, false),
-                thirdLanguage = storedThirdLanguage(preferences.getString(THIRD_LANGUAGE_PREFERENCE, null)),
+                thirdLineEnabled = false,
+                thirdLanguage = null,
                 fontScale = normalizeFontScale(preferences.getFloat("font_scale", 1f)),
                 portraitPanelOffsetFraction =
                     normalizePortraitPanelOffsetFraction(
@@ -307,11 +307,13 @@ class AppViewModel internal constructor(
                 sourcePreference = "auto",
                 targetLanguage =
                     preferences
-                        .getString("target_language", "vi")
-                        ?.takeIf(TranslationLanguages::isSupported)
-                        ?: "vi",
+                        .getString("target_language", "zh")
+                        ?.takeIf(TranslationLanguages::isReplaySubtitleLanguage)
+                        ?.let(TranslationLanguages::normalize)
+                        ?: "zh",
                 recentTargetLanguages =
-                    parseRecentLanguages(preferences.getString(RECENT_TARGET_LANGUAGES_PREFERENCE, null)),
+                    parseRecentLanguages(preferences.getString(RECENT_TARGET_LANGUAGES_PREFERENCE, null))
+                        .filter(TranslationLanguages::isReplaySubtitleLanguage),
                 onboardingCompleted = preferences.getBoolean("onboarding_completed", false),
                 guideCompleted =
                     initialGuideCompleted(
@@ -508,7 +510,12 @@ class AppViewModel internal constructor(
     }
 
     init {
-        preferences.edit().remove(KARAOKE_TIMING_MODE_PREFERENCE).apply()
+        preferences.edit().remove(KARAOKE_TIMING_MODE_PREFERENCE)
+            .putBoolean(THIRD_LINE_ENABLED_PREFERENCE, false)
+            .remove(THIRD_LANGUAGE_PREFERENCE)
+            .putString("target_language", _state.value.targetLanguage)
+            .putString(RECENT_TARGET_LANGUAGES_PREFERENCE, encodeRecentLanguages(_state.value.recentTargetLanguages))
+            .apply()
         preferences.registerOnSharedPreferenceChangeListener(visibilityListener)
         readPageTokenMode()
         pageTranscripts.onTokenLearned = { needed -> preferences.edit().putBoolean(PAGE_TOKEN_NEEDED_PREFERENCE, needed).apply() }
@@ -626,7 +633,7 @@ class AppViewModel internal constructor(
         val accepted =
             liveCaption?.takeIf {
                 liveTranslationGate.key != null &&
-                    liveTranslationKey(it, videoId, current.targetLanguage, current.hideSoundCues) == liveTranslationGate.key &&
+                    replayLiveTranslationKey(it, videoId, current.hideSoundCues) == liveTranslationGate.key &&
                     it.revision != rejectedLiveRevision
             }
         // A roll-up sentence is shown once it is finished, so there is no word to follow.
@@ -703,10 +710,9 @@ class AppViewModel internal constructor(
     ) {
         if (seek) rejectedLiveRevision = sample?.revision
         val key =
-            liveTranslationKey(
+            replayLiveTranslationKey(
                 sample?.takeUnless { it.revision == rejectedLiveRevision },
                 videoId,
-                _state.value.targetLanguage,
                 _state.value.hideSoundCues,
             )
         if (!liveTranslationGate.update(key, seek)) return
@@ -717,6 +723,7 @@ class AppViewModel internal constructor(
                 liveOriginal = key?.text,
                 liveTranslated = null,
                 resolvedSourceLanguage = key?.language,
+                targetLanguage = key?.target ?: it.targetLanguage,
                 statusMessage =
                     if (key ==
                         null
@@ -782,6 +789,7 @@ class AppViewModel internal constructor(
             track?.let { TranslationLanguages.normalize(it.code) }
                 ?: language.takeIf { it == "auto" }
                 ?: TranslationLanguages.normalize(language)
+        if (normalized != "auto" && !TranslationLanguages.isReplaySubtitleLanguage(normalized)) return
         if (!shouldAcceptSourcePreference(normalized, current.availableSourceLanguages)) return
         if (track != null) {
             if (current.sourcePreference == normalized && current.loadedTrackId == track.trackId) return
@@ -807,14 +815,25 @@ class AppViewModel internal constructor(
                 .read(
                     videoId,
                 )?.takeIf { it.cues().isNotEmpty() }
+                ?.takeIf { TranslationLanguages.isReplaySubtitleLanguage(aiSubtitleLanguage(it.language)) }
                 ?.let { return it.asCaptionTrack(aiSubtitleLanguage(it.language)) }
         }
-        return captionProvider.fetch(
+        val track = captionProvider.fetch(
             videoId,
             preferredCaptionLanguages(_state.value.sourcePreference),
             learningLanguage(),
             picked?.takeIf { youtubeTrackPicked },
         )
+        if (TranslationLanguages.isReplaySubtitleLanguage(track.languageCode)) return track
+        val allowed = track.availableLanguages.filter { TranslationLanguages.isReplaySubtitleLanguage(it.code) }
+        val preferred = allowed.firstOrNull {
+            TranslationLanguages.normalize(it.code) == track.spokenLanguageHint?.let(TranslationLanguages::normalize)
+        } ?: allowed.firstOrNull { it.generated } ?: allowed.firstOrNull()
+        val replacement = preferred?.let {
+            captionProvider.fetch(videoId, listOf(TranslationLanguages.normalize(it.code)), learningLanguage(), it.trackId.takeIf(String::isNotBlank))
+        }
+        return replacement?.takeIf { TranslationLanguages.isReplaySubtitleLanguage(it.languageCode) }
+            ?: throw CaptionUnavailableException("Replay supports Chinese and English subtitles only.")
     }
 
     /** The language Gemini named, or the learning language when it named none the app knows. */
@@ -984,11 +1003,15 @@ class AppViewModel internal constructor(
         storedLearningLanguage(
             preferences.getString(LEARNING_LANGUAGE_PREFERENCE, null),
             preferences.getString("preferred_caption_language", null),
-        )
+        )?.takeIf(TranslationLanguages::isReplaySubtitleLanguage) ?: "en"
 
     fun setTargetLanguage(language: String) {
-        val normalized = TranslationLanguages.targetCode(language)
-        if (!TranslationLanguages.isSupported(normalized) || _state.value.targetLanguage == normalized) return
+        if (!TranslationLanguages.isReplaySubtitleLanguage(language)) return
+        val normalized = TranslationLanguages.normalize(language)
+        val current = _state.value
+        val fixedTarget = current.resolvedSourceLanguage?.let(TranslationLanguages::replaySubtitleTarget)
+        if (fixedTarget != null && fixedTarget != normalized) return
+        if (current.targetLanguage == normalized) return
         val recent = rememberRecentLanguage(_state.value.recentTargetLanguages, _state.value.targetLanguage, normalized)
         preferences
             .edit()
@@ -1002,13 +1025,10 @@ class AppViewModel internal constructor(
 
     /** Subtitle text → Third subtitle line, and its language; the open video's third lines follow at once. */
     fun setThirdLine(choice: ThirdLineChoice) {
-        val language = choice.language?.let(TranslationLanguages::targetCode)?.takeIf(TranslationLanguages::isSupported)
-        preferences
-            .edit()
-            .putBoolean(THIRD_LINE_ENABLED_PREFERENCE, choice.enabled)
-            .putString(THIRD_LANGUAGE_PREFERENCE, language.orEmpty())
-            .apply()
-        _state.update { it.copy(thirdLineEnabled = choice.enabled, thirdLanguage = language) }
+        // A legacy control or saved setting cannot re-enable a third subtitle language.
+        if (choice.enabled) return
+        preferences.edit().putBoolean(THIRD_LINE_ENABLED_PREFERENCE, false).remove(THIRD_LANGUAGE_PREFERENCE).apply()
+        _state.update { it.copy(thirdLineEnabled = false, thirdLanguage = null, thirdLines = ThirdLines()) }
     }
 
     fun completeOnboarding(
@@ -1016,7 +1036,8 @@ class AppViewModel internal constructor(
         learningLanguage: String,
     ) {
         val languages = normalizedOnboardingLanguages(nativeLanguage, learningLanguage) ?: return
-        val (native, learning) = languages
+        val (_, learning) = languages
+        val native = TranslationLanguages.replaySubtitleTarget(learning) ?: return
         preferences
             .edit()
             .putString("preferred_caption_language", "auto")
@@ -1589,7 +1610,7 @@ class AppViewModel internal constructor(
         _state.update { current ->
             current.copy(
                 sourcePreference = "auto",
-                targetLanguage = "vi",
+                targetLanguage = current.resolvedSourceLanguage?.let(TranslationLanguages::replaySubtitleTarget) ?: "zh",
                 recentTargetLanguages = emptyList(),
                 thirdLineEnabled = false,
                 thirdLanguage = null,
@@ -1872,19 +1893,20 @@ class AppViewModel internal constructor(
                             noCaptions = false,
                             captionsNeedSignIn = false,
                             resolvedSourceLanguage = track.languageCode,
+                            targetLanguage = checkNotNull(TranslationLanguages.replaySubtitleTarget(track.languageCode)),
                             spokenLanguageHint = track.spokenLanguageHint,
                             sourcePreference =
                                 resolvedSourcePreference(
                                     current.sourcePreference,
                                     track.languageCode,
                                 ),
-                            availableSourceLanguages = track.availableLanguages,
+                            availableSourceLanguages = track.availableLanguages.filter { TranslationLanguages.isReplaySubtitleLanguage(it.code) },
                             loadedTrackId = track.trackId,
                             loadedLyrics = track.lyrics,
                             generatedCaptions = track.isGenerated,
                             segments = emptyList(),
                             stage = LoadStage.TRANSLATING,
-                            statusMessage = translationStartingMessage(current.targetLanguage),
+                            statusMessage = translationStartingMessage(checkNotNull(TranslationLanguages.replaySubtitleTarget(track.languageCode))),
                         )
                     }
 
@@ -1955,6 +1977,9 @@ class AppViewModel internal constructor(
         onStored: (SubtitleStore) -> Unit,
     ): CaptionTrackResult {
         currentCoroutineContext().ensureActive()
+        if (!TranslationLanguages.isReplaySubtitleLanguage(track.languageCode)) {
+            throw CaptionUnavailableException("Replay supports Chinese and English subtitles only.")
+        }
         // A track of nothing but sound descriptions keeps them rather than failing as empty.
         val cues = if (_state.value.hideSoundCues) SoundCues.filter(track.cues).ifEmpty { track.cues } else track.cues
         val merged = SubtitleMerger.merge(cues, enhancedNaturalFlow = natural)
@@ -1981,7 +2006,7 @@ class AppViewModel internal constructor(
         val googleRequests = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
         var shown: Pair<CaptionFormat, String>? = null
         _state
-            .map { Triple(it.captionFormat, it.targetLanguage, it.onDeviceFallback) }
+            .map { Triple(it.captionFormat, checkNotNull(TranslationLanguages.replaySubtitleTarget(sourceLanguage)), it.onDeviceFallback) }
             .distinctUntilChanged()
             .collectLatest { (format, target) ->
                 // Only the engine changed: the rows stay on screen until the other engine's lines replace them.
