@@ -225,6 +225,18 @@ class AppViewModel internal constructor(
     internal val vocabulary = VocabularyRepository.get(application)
     internal val immersion = ImmersionRepository.get(application)
 
+    // One instance per ViewModel; construct from IO, never as part of Compose rendering.
+    private val englishStore by lazy {
+        com.kienhoang.dualsubreplay.listening.ListeningStore(application)
+    }
+    internal suspend fun loadEnglishStore() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { englishStore }
+    private val _sharedVideoRequests = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    internal val sharedVideoRequests = _sharedVideoRequests.asStateFlow()
+    internal fun consumeSharedVideoRequest(id: Long) {
+        _sharedVideoRequests.compareAndSet(id, 0L)
+    }
+    private var sharedVideoSequence = 0L
+
     init {
         // Before the saved tabs are read: a Bilibili tab stays only while its Beta switch is on.
         BetaSites.read(preferences)
@@ -562,6 +574,7 @@ class AppViewModel internal constructor(
             )
         }
         if (videoId != null) openVideo(videoId)
+        _sharedVideoRequests.value = ++sharedVideoSequence
     }
 
     /** The first Bilibili address in shared [text] (Bilibili's share text puts a title before it), while its Beta site is on. */

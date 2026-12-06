@@ -81,6 +81,7 @@ internal fun ListeningScreen(
     vocabulary: VocabularyRepository,
     startInRecall: Boolean = false,
     startInOverview: Boolean = false,
+    startInReview: Boolean = false,
     homeMode: Boolean = false,
     immersionDays: List<com.kienhoang.dualsubreplay.data.ImmersionDay> = emptyList(),
     onOpenVideo: () -> Unit = {},
@@ -111,17 +112,19 @@ internal fun ListeningScreen(
     var currentId by com.kienhoang.dualsubreplay.ui.rememberReplayPage("listening.pack")
     var sitcomMode by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.sitcom")
     var sitcomSeason by remember { mutableStateOf(1) }
-    val packSort = store.recallSort()
+    val packSort = remember(state.recallRevision) { store.recallSort() }
     val activePersonalIds = remember(state.packs, state.recallRevision) {
         store.activePersonalMaterials().map { it.id }.toSet()
     }
-    val orderedPacks = sortListeningPacks(state.packs, packSort, store.recallRecentUsage())
+    val orderedPacks = remember(state.packs, state.recallRevision, packSort, activePersonalIds, sitcomMode, sitcomSeason) {
+        sortListeningPacks(state.packs, packSort, store.recallRecentUsage())
         .filter { it.kind !in PERSONAL_MATERIAL_KINDS || it.id in activePersonalIds }
         .filter { candidate ->
             if (!sitcomMode) candidate.kind != SITCOM_PACK_KIND else
                 candidate.kind == SITCOM_PACK_KIND &&
                     candidate.id.startsWith("2bg-s%02d".format(sitcomSeason))
         }
+    }
     val seriesEpisodes = state.seriesEpisodes.filter { it.season == sitcomSeason }
     val cachedSeriesPacks = remember(state.packs) {
         state.packs.filter { it.kind == SITCOM_PACK_KIND }.associateBy { it.id }
@@ -152,7 +155,7 @@ internal fun ListeningScreen(
     var answerVisible by remember { mutableStateOf(false) }
     var rawEditor by remember { mutableStateOf<ListeningReflectionRequest?>(null) }
     var delayedReviewOpen by remember { mutableStateOf(false) }
-    var weaknessOpen by remember { mutableStateOf(false) }
+    var weaknessOpen by remember { mutableStateOf(startInReview) }
     var overviewOpen by remember { mutableStateOf(startInOverview) }
     var overviewVocabOpen by remember { mutableStateOf(false) }
     var practicalModule by remember { mutableStateOf<String?>(null) }
@@ -213,8 +216,8 @@ internal fun ListeningScreen(
     }
 
     fun returnToOverview() { ListeningPlayback.stop(ctx); overviewOpen = true }
-    val closePage = { if (homeMode && !overviewOpen) returnToOverview() else onClose() }
-    androidx.activity.compose.BackHandler(enabled = homeMode && !overviewOpen) { returnToOverview() }
+    val closePage = { ListeningPlayback.stop(ctx); onClose() }
+    androidx.activity.compose.BackHandler(enabled = homeMode) { closePage() }
     ListeningHomeContainer(homeMode, closePage) {
         Surface(Modifier.fillMaxSize()) {
             if (overviewOpen) {
@@ -225,7 +228,7 @@ internal fun ListeningScreen(
                     connected = connected,
                     busy = busy,
                     onClose = closePage,
-                    homeMode = homeMode,
+                    homeMode = false,
                     immersionDays = immersionDays,
                     onOpenVideo = { ListeningPlayback.stop(ctx); onOpenVideo() },
                     onOpenVideoStats = onOpenVideoStats,

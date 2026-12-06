@@ -78,16 +78,19 @@ internal fun EnglishOverviewScreen(
     val prefs = remember(context) { context.getSharedPreferences("english_overview", android.content.Context.MODE_PRIVATE) }
     var goal by remember { mutableStateOf(prefs.getInt("daily_sentence_goal", 10).coerceIn(5, 50)) }
     var data by remember { mutableStateOf<EnglishOverviewData?>(null) }
+    var practicalData by remember { mutableStateOf<PracticalSnapshot?>(null) }
     var period by remember { mutableStateOf(7) }
     var minutes by remember { mutableStateOf(prefs.getInt("adaptive_minutes",20).coerceIn(5,60)) }
     LaunchedEffect(state) {
-        data = withContext(Dispatchers.Default) { store.overview() }
+        val result = withContext(Dispatchers.IO) { store.overview() to store.practicalSnapshot() }
+        data = result.first
+        practicalData = result.second
     }
     var dictionaryOpen by remember { mutableStateOf(false) }
     val calendarDays = remember(data, immersionDays) { data?.calendarDays.orEmpty().withVideoActivity(immersionDays) }
     val todayVideo = calendarDays.lastOrNull()
     val report = data
-    val practical = remember(state) { store.practicalSnapshot() }
+    val practical = practicalData
     Scaffold(topBar = {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("English · 学习总览", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -96,7 +99,7 @@ internal fun EnglishOverviewScreen(
             else TextButton(onClick = onClose, modifier = Modifier.testTag("english_overview_close")) { Text("关闭") }
         }
     }) { inset ->
-        if (report == null) {
+        if (report == null || practical == null) {
             Column(Modifier.fillMaxSize().padding(inset).padding(16.dp)) { Text("正在整理本地学习数据…") }
         } else LazyColumn(
             modifier = Modifier.fillMaxSize().padding(inset).padding(horizontal = 12.dp).testTag("english_overview"),

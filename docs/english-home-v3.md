@@ -1,0 +1,3 @@
+# Real English root
+
+Phone home is EnglishHomeScreen, not ListeningScreen or a video overlay. A dedicated one-shot shared-video request opens Replay; internal WebView navigation no longer controls the root route. Android Home/recents leaving a Replay session resets the phone route to English, but not a configuration change; TV preserves the old flow. Explicit video return card and Back return to root. English data construction and derived 366-day calendar run off the main thread. The cached calendar is local derived data, and the canonical store remains unchanged. Full weakness and practical statistics are computed only when details are opened. Actual startup timings and Android lifecycle behavior require device verification.

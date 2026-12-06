@@ -292,6 +292,13 @@ internal class ListeningStore(
         changedRecall()
     }
 
+    /** Home needs only immutable event counts; never build a weakness index or traverse subtitle packs here. */
+    @Synchronized fun homeCalendar(): List<OverviewDay> {
+        val array = root.optJSONArray("events") ?: JSONArray()
+        val events = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+        return OverviewStats.daily(events, LocalDate.now(ZoneId.of("Asia/Shanghai")), 366)
+    }
+
     @Synchronized fun overview(): EnglishOverviewData {
         val snap = snapshot()
         val list = root.optJSONArray("events") ?: JSONArray()

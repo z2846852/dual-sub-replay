@@ -68,3 +68,7 @@ internal fun clearReplayListeningPage(context: Context) {
     prefs.all.keys.filter { it.startsWith("listening.") }.forEach { edit.remove(it) }
     edit.apply()
 }
+
+/** Phone video sessions are child routes, not the next foreground home. */
+internal fun returnToEnglishOnStop(videoParent: Boolean, tv: Boolean, changingConfiguration: Boolean): Boolean =
+    videoParent && !tv && !changingConfiguration

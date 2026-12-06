@@ -111,6 +111,7 @@ import com.kienhoang.dualsubreplay.ui.theme.brandTint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -130,42 +131,52 @@ fun DualSubApp(
     onVideoVisibilityChange: (Boolean) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LifecycleStartEffect(viewModel) {
-        viewModel.setAppVisible(true)
-        onStopOrDispose { viewModel.setAppVisible(false) }
-    }
     val savedWords by viewModel.vocabulary.words.collectAsStateWithLifecycle()
     val listeningContext = LocalContext.current.applicationContext
-    val listeningStore = remember(listeningContext) { ListeningStore(listeningContext) }
-    val listeningGitHub = remember(listeningStore) { ListeningGitHub(listeningContext, listeningStore) }
+    var loadedStore by remember(viewModel) { mutableStateOf<ListeningStore?>(null) }
+    var storeError by remember { mutableStateOf(false) }
+    var loadRetry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(viewModel, loadRetry) {
+        storeError = false
+        try { loadedStore = viewModel.loadEnglishStore() }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { storeError = true }
+    }
+    val listeningStore = loadedStore
+    val listeningGitHub = remember(listeningStore) { listeningStore?.let { ListeningGitHub(listeningContext, it) } }
     // The YouTube Practice vocabulary is canonical: every saved English word becomes a local
     // pending learning event, including the words saved before this feature was installed.
-    LaunchedEffect(savedWords) {
-        withContext(Dispatchers.IO) { listeningStore.importSavedVocabulary(savedWords) }
+    LaunchedEffect(savedWords, listeningStore) {
+        if (listeningStore != null) withContext(Dispatchers.IO) { listeningStore.importSavedVocabulary(savedWords) }
     }
     // Import older saved words before the daily GitHub upload; do not depend on the order in
     // which the ViewModel and Compose finish their initial database refresh.
     LaunchedEffect(listeningGitHub) {
+        if (listeningGitHub == null || listeningStore == null) return@LaunchedEffect
         viewModel.vocabulary.refresh()
         withContext(Dispatchers.IO) {
             listeningStore.importSavedVocabulary(viewModel.vocabulary.words.value)
         }
         listeningGitHub.autoSyncOnceDaily()
         // Resume uncached dialogue audio even if today's GitHub sync already ran.
-        ListeningVoicePrefetch.schedule(listeningContext, listeningStore.state.value.packs)
+        withContext(Dispatchers.IO) { ListeningVoicePrefetch.schedule(listeningContext, listeningStore.state.value.packs) }
     }
-    // Cold start always opens English. Rotation preserves the current session, not a previous process's video route.
+    // Cold start always opens English; no persisted video route is restored on the phone.
     val isTv = LocalTvLayout.current
-    var resumePage by rememberSaveable { mutableStateOf<String?>(if (isTv) "youtube" else "overview") }
-    var videoOpened by rememberSaveable { mutableStateOf(isTv) }
+    var resumePage by remember { mutableStateOf<String?>(if (isTv) "youtube" else "overview") }
+    var videoOpened by remember { mutableStateOf(isTv) }
     val immersionDays by viewModel.immersion.days.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.immersion.refresh() }
     fun openVideoPage() { videoOpened = true; resumePage = "youtube" }
     fun returnFromPage() { resumePage = if (videoOpened) "youtube" else "overview" }
     fun openOverviewPage() { videoOpened = false; resumePage = "overview" }
-    LaunchedEffect(state.browserNavigationRequestId) {
-        // Explicit shared video links must still open the player from the cold-start home.
-        if (state.browserNavigationRequestId > 0) openVideoPage()
+    LaunchedEffect(viewModel) {
+        viewModel.sharedVideoRequests.collect { id ->
+            if (id > 0L) {
+                openVideoPage()
+                viewModel.consumeSharedVideoRequest(id)
+            }
+        }
     }
     val videoVisible = resumePage == "youtube" && state.onboardingCompleted && state.guideCompleted && state.dailyGoalPromptCompleted
     LaunchedEffect(videoVisible) { onVideoVisibilityChange(videoVisible) }
@@ -189,6 +200,29 @@ fun DualSubApp(
         crashChecked = true
     }
     val webController = rememberYouTubeWebController()
+    val activity = LocalContext.current as? android.app.Activity
+    val latestVideoParent by rememberUpdatedState(videoOpened)
+    val latestTv by rememberUpdatedState(isTv)
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, viewModel) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> viewModel.setAppVisible(true)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    webController.pause()
+                    viewModel.setAppVisible(false)
+                    if (returnToEnglishOnStop(latestVideoParent, latestTv, activity?.isChangingConfigurations == true)) {
+                        // Returning from Android Home or recents must show the real English root.
+                        viewModel.selectLearningWord(null)
+                        openOverviewPage()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); viewModel.setAppVisible(false) }
+    }
     val pronouncer = rememberWordPronouncer()
     BindPhraseActions(
         state,
@@ -258,7 +292,7 @@ fun DualSubApp(
             GuideScreen(onFinish = viewModel::completeGuide)
         } else if (!state.dailyGoalPromptCompleted) {
             DailyGoalSetupScreen(onFinish = viewModel::completeDailyGoalPrompt)
-        } else if ((videoOpened && resumePage != "overview") || resumePage == "settings") {
+        } else if (listeningStore != null && ((videoOpened && resumePage != "overview") || resumePage == "settings")) {
             CompositionLocalProvider(
                 LocalLineLoop provides studyRunner.lineLoop,
                 LocalDictation provides studyRunner.dictation,
@@ -379,6 +413,28 @@ fun DualSubApp(
         }
         val restorePages = crashChecked && !startupCrash && state.onboardingCompleted &&
             state.guideCompleted && state.dailyGoalPromptCompleted
+        // English home is a real root page. It does not host ListeningScreen or a player underneath.
+        if (state.onboardingCompleted && state.guideCompleted && state.dailyGoalPromptCompleted && resumePage == "overview") {
+            com.kienhoang.dualsubreplay.listening.EnglishHomeScreen(
+                store = listeningStore, immersionDays = immersionDays, storeError = storeError,
+                onRetry = { loadRetry++ },
+                onVocabulary = { resumePage = "dictionary" },
+                onRecall = { listeningFromShortcut = false; listeningFromOverview = false; resumePage = "listening" },
+                onReview = { listeningFromShortcut = false; listeningFromOverview = true; resumePage = "review" },
+                onDetails = { listeningFromShortcut = false; listeningFromOverview = true; resumePage = "listening" },
+                onVideo = { openVideoPage() },
+                onVideoStats = { resumePage = "progress" },
+                onSettings = { resumePage = "settings" },
+                onTranslate = { resumePage = "translate" },
+            )
+        }
+        if (restorePages && listeningStore == null && resumePage != "overview") {
+            Column(Modifier.fillMaxSize().padding(20.dp)) {
+                Text(if (storeError) "本地学习数据读取失败，原文件未删除。" else "正在打开本地学习资源…")
+                if (storeError) TextButton(onClick = { loadRetry++ }) { Text("重试") }
+                TextButton(onClick = { openOverviewPage() }) { Text("返回总览") }
+            }
+        }
         if (restorePages && resumePage == "youtube" && !isTv) {
             androidx.activity.compose.BackHandler(enabled = !navigationMenuOpen.collectAsStateWithLifecycle().value &&
                 state.selectedLearningWord == null && !youtubeFullscreenActive.collectAsStateWithLifecycle().value) {
@@ -386,7 +442,7 @@ fun DualSubApp(
                 openOverviewPage()
             }
         }
-        if (restorePages && resumePage == "dictionary") {
+        if (restorePages && listeningStore != null && resumePage == "dictionary") {
             DictionaryWorkspaceDialog(
                 store = listeningStore,
                 revision = 0,
@@ -430,15 +486,17 @@ fun DualSubApp(
                 onClose = { returnFromPage() },
             )
         }
-        if (restorePages && (resumePage == "listening" || resumePage == "overview")) {
-            val home = resumePage == "overview"
-            key(home) {
+        if (restorePages && listeningStore != null && listeningGitHub != null &&
+            (resumePage == "listening" || resumePage == "review")) {
+            val home = !videoOpened
+            key(resumePage) {
                 ListeningScreen(
                     store = listeningStore,
                     github = listeningGitHub,
                     vocabulary = viewModel.vocabulary,
                     startInRecall = !home && listeningFromShortcut,
-                    startInOverview = home || listeningFromOverview,
+                    startInOverview = listeningFromOverview,
+                    startInReview = resumePage == "review",
                     homeMode = home,
                     immersionDays = immersionDays,
                     onOpenVideo = { openVideoPage() },
@@ -739,7 +797,7 @@ private fun DualSubExperience(
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                 ),
-                            ) { Text("English", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                            ) { Text("返回总览", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                         }
                     }
                     if (tvLayout) Spacer(Modifier.weight(1f))
