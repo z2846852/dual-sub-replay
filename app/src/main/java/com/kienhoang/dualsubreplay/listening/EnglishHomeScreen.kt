@@ -11,6 +11,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.kienhoang.dualsubreplay.data.ImmersionDay
+import com.kienhoang.dualsubreplay.ui.CheckForUpdatesRow
+import com.kienhoang.dualsubreplay.ui.AppLanguageButton
+import com.kienhoang.dualsubreplay.ui.DrawerFooter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
@@ -81,11 +84,17 @@ internal fun EnglishHomeScreen(
         it.date == java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString()
     }
     Scaffold(topBar = {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("English · 学习总览", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = onSettings, modifier = Modifier.testTag("home_settings")) { Text("设置") }
+        Surface {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Row(Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("English · 学习总览", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onSettings, modifier = Modifier.testTag("home_settings")) { Text("设置") }
+                }
+                // Global app update is available even when the English database is still loading.
+                CheckForUpdatesRow(onOpen = {})
+            }
         }
     }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp).testTag("english_root_home"),
@@ -124,6 +133,15 @@ internal fun EnglishHomeScreen(
                             TextButton(onClick = onVideoStats) { Text("视频统计") }
                             TextButton(onClick = onTranslate) { Text("翻译") }
                         }
+                    }
+                }
+            }
+            item {
+                Card(Modifier.fillMaxWidth().testTag("home_app_management")) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("应用管理", style = MaterialTheme.typography.titleMedium)
+                        AppLanguageButton()
+                        DrawerFooter(showUpdate = false)
                     }
                 }
             }

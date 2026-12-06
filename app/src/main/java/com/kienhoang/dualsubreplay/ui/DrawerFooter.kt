@@ -37,7 +37,7 @@ private fun FooterLinkText(text: String) {
 
 /** The bottom of the drawer: Check for updates, Report a problem, then the open-source licences and the GitHub link in small text. */
 @Composable
-internal fun DrawerFooter(beforeOpen: suspend () -> Unit = {}) {
+internal fun DrawerFooter(showUpdate: Boolean = true, beforeOpen: suspend () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showLicense by remember { mutableStateOf(false) }
@@ -45,7 +45,7 @@ internal fun DrawerFooter(beforeOpen: suspend () -> Unit = {}) {
     var showCrashHistory by remember { mutableStateOf(false) }
     val loadingLicense = stringResource(R.string.navigation_loading_license)
     val uriHandler = LocalUriHandler.current
-    CheckForUpdatesRow(onOpen = { scope.launch { beforeOpen() } })
+    if (showUpdate) CheckForUpdatesRow(onOpen = { scope.launch { beforeOpen() } })
     TextButton(
         onClick = {
             scope.launch {

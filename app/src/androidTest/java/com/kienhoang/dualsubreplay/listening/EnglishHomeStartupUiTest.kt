@@ -21,6 +21,8 @@ class EnglishHomeStartupUiTest {
             }
         }
         compose.onNodeWithTag("english_root_home").assertExists()
+        compose.onNodeWithTag("check_for_updates").assertIsDisplayed()
+        compose.onNodeWithTag("home_settings").assertIsDisplayed()
         compose.onNodeWithTag("home_video").assertIsDisplayed().performClick()
         compose.onNodeWithTag("dictionary_goals_open").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, video); assertEquals(1, vocab) }

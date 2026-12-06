@@ -1,0 +1,3 @@
+# Global app management on English home
+
+The fixed English home header reuses CheckForUpdatesRow and the original installed-version history (previous/current), update channel, and one-tap install flow. Existing root update-dialog host handles progress. No database or video page is needed to show the update row. The management card exposes the existing language picker, report problem, last crash log, licenses and repository links. The video drawer retains its old shortcuts for compatibility, not a second updater. No change to updater policy or persisted learning data. Startup UI test checks update and settings entry before the store loads; device acceptance is separate.
