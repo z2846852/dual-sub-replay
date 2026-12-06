@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal data class LastCrashReport(
     val savedStack: String?,
     val exitRecord: String?,
+    val anrTrace: String? = null,
 ) {
     // The local stack is more useful than Android's exit reason for the same Java crash.
     private val savedTime = crashReportTime(savedStack, "Crash at ")
@@ -29,10 +30,10 @@ internal data class LastCrashReport(
     val identity: String? get() = latest?.let { crashReportTime(it, if (it === savedStack) "Crash at " else "")?.toString() ?: it.hashCode().toString() }
     // Compatibility with the previous popup marker, which hashed both sources together.
     val legacyIdentity: String get() = listOfNotNull(savedStack, exitRecord).joinToString("\n\n").hashCode().toString()
-    fun forClipboard(): String = latest.orEmpty()
+    fun forClipboard(): String = if (latest === exitRecord && !anrTrace.isNullOrBlank()) latest.orEmpty()+"\n\n"+anrTrace else latest.orEmpty()
     fun summary(): String {
         val lines = forClipboard().lineSequence().toList()
-        if (latest !== savedStack) return forClipboard()
+        if (latest !== savedStack) return latest.orEmpty()
         return (lines.take(2) + listOf("") + lines.drop(2).filter { line ->
             line.isNotBlank() && (!line.first().isWhitespace() || line.trimStart().startsWith("Regex error index:"))
         }.take(5)).joinToString("\n").trim()
@@ -119,16 +120,16 @@ internal object ReplayCrashLog {
         }
     }
 
-    fun read(context: Context): LastCrashReport {
+    fun read(context: Context, includeAnrTrace: Boolean = false): LastCrashReport {
         val saved = runCatching { storage(context).readFully().decodeToString().take(25_000) }.getOrNull()
-        val system = if (Build.VERSION.SDK_INT >= 30) systemRecord(context) else null
-        return LastCrashReport(saved, system)
+        val system = if (Build.VERSION.SDK_INT >= 30) systemRecord(context, includeAnrTrace) else null
+        return LastCrashReport(saved, system?.first, system?.second)
     }
 
     private fun storage(context: Context) = AtomicFile(File(context.noBackupFilesDir, "replay-last-crash-v1.txt"))
 
     @androidx.annotation.RequiresApi(30)
-    private fun systemRecord(context: Context): String? =
+    private fun systemRecord(context: Context, includeAnrTrace: Boolean): Pair<String, String?>? =
         runCatching {
             val manager = context.getSystemService(ActivityManager::class.java) ?: return null
             val failure = manager.getHistoricalProcessExitReasons(context.packageName, 0, 24)
@@ -145,6 +146,28 @@ internal object ReplayCrashLog {
                     ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native crash"
                     else -> "App unresponsive (ANR)"
                 }
-            "Latest Android exit record\n${Instant.ofEpochMilli(failure.timestamp)}\n$label · status ${failure.status}"
+            val trace = if (includeAnrTrace && failure.reason == ApplicationExitInfo.REASON_ANR) runCatching {
+                failure.traceInputStream?.bufferedReader()?.use { reader ->
+                    val buffer = CharArray(4096)
+                    val data = StringBuilder()
+                    while (data.length < 128 * 1024) {
+                        val n = reader.read(buffer)
+                        if (n <= 0) break
+                        data.append(buffer, 0, n)
+                    }
+                    safeReplayAnrStack(data.toString())
+                }
+            }.getOrNull() else null
+            "Latest Android exit record\n${Instant.ofEpochMilli(failure.timestamp)}\n$label · status ${failure.status}" to trace
         }.getOrNull()
+}
+
+/** Only copy Main thread symbols and source positions, not thread dumps or application text. */
+internal fun safeReplayAnrStack(trace: String): String? {
+    val frame = Regex("""at ([A-Za-z0-9_$.<>-]{1,250})\(([A-Za-z0-9_.:$ -]{1,100})\)""")
+    val rows = trace.lineSequence().dropWhile { !it.startsWith("\"main\" ") }.drop(1)
+        .takeWhile { it.isNotBlank() && !it.startsWith("\"") }.mapNotNull { line ->
+            frame.matchEntire(line.trim())?.value
+        }.take(24).toList()
+    return rows.takeIf { it.isNotEmpty() }?.joinToString("\n", prefix = "ANR main thread (sanitized)\n")
 }

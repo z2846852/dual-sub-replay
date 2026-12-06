@@ -498,7 +498,7 @@ fun DualSubApp(
                     github = listeningGitHub,
                     vocabulary = viewModel.vocabulary,
                     startInRecall = !home && listeningFromShortcut,
-                    startInOverview = listeningFromOverview,
+                    startInOverview = listeningFromOverview && resumePage != "review",
                     startInReview = resumePage == "review",
                     homeMode = home,
                     immersionDays = immersionDays,

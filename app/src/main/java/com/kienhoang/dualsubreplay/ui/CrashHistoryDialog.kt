@@ -29,7 +29,7 @@ internal fun CrashHistoryDialog(onDismiss: () -> Unit, onGoHome: (() -> Unit)? =
     val chinese = context.resources.configuration.locales[0].language == "zh"
     val title = if (chinese) "上次闪退日志" else "Last crash log"
     val report by produceState<LastCrashReport?>(null, context) {
-        value = withContext(Dispatchers.IO) { ReplayCrashLog.read(context) }
+        value = withContext(Dispatchers.IO) { ReplayCrashLog.read(context, includeAnrTrace = true) }
     }
     var copied by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }

@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,19 +113,29 @@ internal fun ListeningScreen(
     var currentId by com.kienhoang.dualsubreplay.ui.rememberReplayPage("listening.pack")
     var sitcomMode by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.sitcom")
     var sitcomSeason by remember { mutableStateOf(1) }
-    val packSort = remember(state.recallRevision) { store.recallSort() }
-    val activePersonalIds = remember(state.packs, state.recallRevision) {
-        store.activePersonalMaterials().map { it.id }.toSet()
-    }
-    val orderedPacks = remember(state.packs, state.recallRevision, packSort, activePersonalIds, sitcomMode, sitcomSeason) {
-        sortListeningPacks(state.packs, packSort, store.recallRecentUsage())
-        .filter { it.kind !in PERSONAL_MATERIAL_KINDS || it.id in activePersonalIds }
-        .filter { candidate ->
-            if (!sitcomMode) candidate.kind != SITCOM_PACK_KIND else
-                candidate.kind == SITCOM_PACK_KIND &&
-                    candidate.id.startsWith("2bg-s%02d".format(sitcomSeason))
+    var weaknessOpen by remember { mutableStateOf(startInReview) }
+    val fastReview = startInReview && weaknessOpen
+    val activePersonalIds by produceState(emptySet<String>(), state.packs, state.recallRevision) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            store.activePersonalMaterials().map { it.id }.toSet()
         }
     }
+    val packOrdering by produceState(ListeningPackSort.RECENT to emptyList<ListeningPack>(), state.packs, state.recallRevision, activePersonalIds, sitcomMode, sitcomSeason, fastReview) {
+        if (fastReview) {
+            value = ListeningPackSort.RECENT to emptyList()
+        } else value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val sort = store.recallSort()
+            sort to sortListeningPacks(state.packs, sort, store.recallRecentUsage())
+                .filter { it.kind !in PERSONAL_MATERIAL_KINDS || it.id in activePersonalIds }
+                .filter { candidate ->
+                    if (!sitcomMode) candidate.kind != SITCOM_PACK_KIND else
+                        candidate.kind == SITCOM_PACK_KIND &&
+                            candidate.id.startsWith("2bg-s%02d".format(sitcomSeason))
+                }
+        }
+    }
+    val packSort = packOrdering.first
+    val orderedPacks = packOrdering.second
     val seriesEpisodes = state.seriesEpisodes.filter { it.season == sitcomSeason }
     val cachedSeriesPacks = remember(state.packs) {
         state.packs.filter { it.kind == SITCOM_PACK_KIND }.associateBy { it.id }
@@ -155,7 +166,6 @@ internal fun ListeningScreen(
     var answerVisible by remember { mutableStateOf(false) }
     var rawEditor by remember { mutableStateOf<ListeningReflectionRequest?>(null) }
     var delayedReviewOpen by remember { mutableStateOf(false) }
-    var weaknessOpen by remember { mutableStateOf(startInReview) }
     var overviewOpen by remember { mutableStateOf(startInOverview) }
     var overviewVocabOpen by remember { mutableStateOf(false) }
     var practicalModule by remember { mutableStateOf<String?>(null) }
@@ -1203,15 +1213,23 @@ internal fun ListeningScreen(
     }
     if (weaknessOpen) {
         var library by remember { mutableStateOf<WeaknessLibrary?>(null) }
-        LaunchedEffect(state.recallRevision, state.packs) {
-            library = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { store.weaknessLibrary() }
+        var failed by remember { mutableStateOf(false) }
+        var retry by remember { mutableIntStateOf(0) }
+        fun closeReview() { weaknessOpen = false; if (startInReview) onClose() }
+        LaunchedEffect(state.recallRevision, state.packs, retry) {
+            failed = false
+            try {
+                library = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { store.weaknessLibrary() }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { failed = true }
         }
         val readyLibrary = library
         if (readyLibrary == null) {
-            AlertDialog(onDismissRequest = { weaknessOpen = false },
+            AlertDialog(onDismissRequest = { closeReview() },
                 title = { Text("个人英语弱点库") },
-                text = { Text("正在归纳本地学习记录…") },
-                confirmButton = { TextButton(onClick = { weaknessOpen = false }) { Text("关闭") } })
+                text = { Text(if (failed) "未能整理弱点库，本地记录没有改动。" else "正在后台整理弱点，不会联网同步。") },
+                confirmButton = { TextButton(onClick = { if (failed) retry++ else closeReview() }) { Text(if (failed) "重试" else "关闭") } },
+                dismissButton = { if (failed) TextButton(onClick = { closeReview() }) { Text("关闭") } })
         } else ListeningWeaknessDialog(
             library = readyLibrary,
             onSpecialized = { item -> weaknessOpen=false;startAdaptive(5,item) },
@@ -1232,12 +1250,14 @@ internal fun ListeningScreen(
                 } else if (!connected) message = "请先连接 English GitHub"
             },
             onPlay = { example -> ListeningPlayback.start(ctx, example.pack, example.index, oneShot = true) },
-            onReview = store::recordWeaknessReview,
+            onReview = { item, example, grade, answer, passed ->
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) { store.recordWeaknessReview(item, example, grade, answer, passed) }
+            },
             onOpenMaterial = { target ->
                 weaknessOpen = false
                 openPractice(target)
             },
-            onClose = { weaknessOpen = false },
+            onClose = { closeReview() },
         )
     }
     if (delayedReviewOpen) {

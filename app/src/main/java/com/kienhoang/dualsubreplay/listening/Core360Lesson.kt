@@ -11,6 +11,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.kienhoang.dualsubreplay.ui.rememberWordPronouncer
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 
 internal const val CORE_360_GOAL = "core360"
 internal data class Core360Line(val word: String, val sentence: String?, val meaning: String)
@@ -83,6 +85,7 @@ internal fun Core360LessonPage(snapshot: DictionarySnapshot, store: ListeningSto
     val index = coreLessonResume(lines, cursor, completed)
     val line = lines[index]
     val voice = rememberWordPronouncer()
+    val scope = rememberCoroutineScope()
     var reveal by remember(line.word) { mutableStateOf(false) }
     val scroll = rememberScrollState()
     fun jump(to: Int) {
@@ -129,7 +132,7 @@ internal fun Core360LessonPage(snapshot: DictionarySnapshot, store: ListeningSto
                     completed = completed + line.word
                     prefs.edit().putStringSet("seen", completed).apply()
                 }
-                store.recordCore360Practice(line.word)
+                scope.launch(Dispatchers.IO) { store.recordCore360Practice(line.word) }
                 if (index < lines.lastIndex) jump(index + 1)
                 else {
                     voice.stop()

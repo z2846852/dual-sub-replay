@@ -508,10 +508,25 @@ internal class ListeningStore(
         changedRecall()
     }
 
-    @Synchronized fun weaknessLibrary(): WeaknessLibrary {
-        val list = root.optJSONArray("events") ?: JSONArray()
-        return WeaknessIndex.build((0 until list.length()).map { list.getJSONObject(it) },
-            snapshot().packs, root.optJSONArray("ai_weaknesses") ?: JSONArray())
+    @Volatile private var lastWeakness: Pair<ListeningSnapshot, WeaknessLibrary>? = null
+
+    fun weaknessLibrary(): WeaknessLibrary {
+        // Keep only the input copy under lock. Tokenizing the subtitle corpus and aligning old
+        // attempts must not block screen state and other synchronized readers.
+        val (revision, events, findings) = synchronized(this) {
+            val current = _state.value
+            lastWeakness?.let { (saved, result) -> if (saved === current) return result }
+            val list = root.optJSONArray("events") ?: JSONArray()
+            val active = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                .filterNot { it.optBoolean("deleted") }
+                .map { JSONObject(it.toString()) }
+            Triple(current, active, JSONArray((root.optJSONArray("ai_weaknesses") ?: JSONArray()).toString()))
+        }
+        val result = WeaknessIndex.build(events, revision.packs, findings)
+        synchronized(this) {
+            if (_state.value === revision) lastWeakness = revision to result
+        }
+        return result
     }
 
     @Synchronized fun activePersonalMaterials(): List<ListeningPack> {
