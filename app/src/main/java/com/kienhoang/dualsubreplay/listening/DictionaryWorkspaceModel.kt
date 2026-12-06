@@ -1,6 +1,6 @@
 package com.kienhoang.dualsubreplay.listening
 
-internal data class WordTab(val id: String, val input: String, val query: String = "", val goalId: String = "", val scroll: Int = 0, val practice: DictionaryPractice? = null)
+internal data class WordTab(val id: String, val input: String, val query: String = "", val goalId: String = "", val scroll: Int = 0, val practice: DictionaryPractice? = null, val studyMode: String = "")
 internal data class WordTabs(val tabs: List<WordTab> = emptyList(), val activeId: String = "") {
     val active: WordTab? get() = tabs.firstOrNull { it.id == activeId }
     fun open(tab: WordTab): WordTabs {

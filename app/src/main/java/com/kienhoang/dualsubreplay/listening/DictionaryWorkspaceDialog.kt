@@ -71,13 +71,13 @@ private fun decodeTabs(raw: String): WordTabs = runCatching {
     val list = obj.getJSONArray("tabs")
     val tabs = (0 until list.length()).map { index ->
         val t = list.getJSONObject(index)
-        WordTab(t.getString("id"), t.getString("input"), t.optString("query"), t.optString("goal"), t.optInt("scroll").coerceAtLeast(0),decodePractice(t.optJSONObject("practice")))
+        WordTab(t.getString("id"), t.getString("input"), t.optString("query"), t.optString("goal"), t.optInt("scroll").coerceAtLeast(0),decodePractice(t.optJSONObject("practice")),t.optString("study_mode"))
     }.distinctBy { it.id }
     WordTabs(tabs, obj.optString("active").takeIf { id -> tabs.any { it.id == id } } ?: tabs.lastOrNull()?.id.orEmpty())
 }.getOrDefault(WordTabs())
 private fun encodeTabs(state: WordTabs): String = JSONObject().put("active", state.activeId)
     .put("tabs", JSONArray().apply { state.tabs.forEach { t ->
-        put(JSONObject().put("id",t.id).put("input",t.input).put("query",t.query).put("goal",t.goalId).put("scroll",t.scroll).put("practice",t.practice?.let(::practiceJson)))
+        put(JSONObject().put("id",t.id).put("input",t.input).put("query",t.query).put("goal",t.goalId).put("scroll",t.scroll).put("practice",t.practice?.let(::practiceJson)).put("study_mode",t.studyMode))
     } }).toString()
 private fun newWordTab(input: String = "", goal: String = "") =
     WordTab(UUID.randomUUID().toString(), input, dictionaryWord(input), goal)
@@ -142,10 +142,15 @@ internal fun DictionaryWorkspaceDialog(
             showGoals = false
         }
     }
-    fun open(input: String = "", goal: String = "") {
+    fun open(input: String = "", goal: String = "", test: Boolean = false) {
         val tab = newWordTab(input, goal)
-        val question = if (isOriginalLtwfGoal(goal)) null else data?.let { dictionaryPractice(it, input) }
+        val question = if (test && !isOriginalLtwfGoal(goal)) data?.let { dictionaryPractice(it, input) } else null
         savePages(pages.open(tab.copy(practice = question)))
+        showGoals = false
+    }
+    fun openStudy(goal: String) {
+        val existing = pages.tabs.firstOrNull { it.goalId == goal && it.studyMode.isNotBlank() }
+        savePages(if (existing != null) pages.select(existing.id) else pages.open(newWordTab(goal = goal).copy(studyMode = "learn")))
         showGoals = false
     }
     fun closeTabs(ids: Set<String>, preferred: String = "") {
@@ -185,7 +190,7 @@ internal fun DictionaryWorkspaceDialog(
                             Box {
                                 Card {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(tab.query.ifBlank { (data?.goals.orEmpty() + original.goals()).firstOrNull { it.id == tab.goalId }?.title ?: tab.input.ifBlank { "New" } },
+                                        Text((if (tab.studyMode.isNotBlank()) "Study · " else "") + tab.query.ifBlank { (data?.goals.orEmpty() + original.goals()).firstOrNull { it.id == tab.goalId }?.title ?: tab.input.ifBlank { "New" } },
                                             color = if (!showGoals && tab.id == pages.activeId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.combinedClickable(onClick = { savePages(pages.select(tab.id)); showGoals = false },
                                                 onLongClick = { menu = tab.id }).padding(10.dp))
@@ -207,13 +212,12 @@ internal fun DictionaryWorkspaceDialog(
                 }
                 HorizontalDivider()
                 val snapshot = data
-                if (loadError) Text("Could not read the local dictionary. Existing data has not been deleted.")
-                if (snapshot == null) {
-                    Text("Reading local dictionary…")
-                } else if (snapshot.version.isBlank()) {
-                    Text("No dictionary snapshot yet. It will be downloaded during the next daily English sync.")
-                }
                 val tab = pages.active
+                if (showGoals || tab == null || !isOriginalLtwfGoal(tab.goalId)) {
+                    if (loadError) Text("Could not read the local dictionary. Existing data has not been deleted.")
+                    else if (snapshot == null) Text("Reading local dictionary…", style = MaterialTheme.typography.labelSmall)
+                    else if (snapshot.version.isBlank()) Text("English snapshot pending daily sync.", style = MaterialTheme.typography.labelSmall)
+                }
                 if (showGoals || tab == null) {
                     val goals = (snapshot?.goals.orEmpty() + original.goals()).associateBy { it.id }
                     val ordered = orderedDictionaryGoals(order, goals.keys.toList())
@@ -234,6 +238,11 @@ internal fun DictionaryWorkspaceDialog(
                                     } else  "${goal.available} definitions / ${goal.members.size} listed" +
                                         (goal.target?.let { " / $it target" } ?: "") + if (goal.pending) " · pending source" else "",
                                         style = MaterialTheme.typography.bodySmall)
+                                    if (!goal.pending && goal.available > 0) {
+                                        Button(onClick = { openStudy(id) }, modifier = Modifier.fillMaxWidth()) { Text("Learn / Review") }
+                                    } else if (!isOriginalLtwfGoal(id) && goal.available > 0) {
+                                        Button(onClick = { openStudy(id) }, modifier = Modifier.fillMaxWidth()) { Text("Learn available words") }
+                                    }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (isOriginalLtwfGoal(id)) {
                                             if (goal.pending) TextButton(enabled = !originalBusy,onClick = { installOriginal() }) {
@@ -243,8 +252,8 @@ internal fun DictionaryWorkspaceDialog(
                                         } else {
                                             TextButton(enabled = goal.available > 0, onClick = { open(goal = id) }) { Text("Explore") }
                                             TextButton(enabled = goal.available > 0, onClick = {
-                                                goal.members.filter { it in (snapshot?.byWord ?: emptyMap()) }.randomOrNull()?.let { open(it, id) }
-                                            }) { Text("Practice") }
+                                                goal.members.firstOrNull { it in (snapshot?.byWord ?: emptyMap()) }?.let { open(it, id, test = true) }
+                                            }) { Text("Test") }
                                         }
                                         TextButton(onClick = { saveOrder(moveDictionaryGoal(ordered, id, -1)) }, enabled = ordered.firstOrNull() != id) { Text("↑") }
                                         TextButton(onClick = { saveOrder(moveDictionaryGoal(ordered, id, 1)) }, enabled = ordered.lastOrNull() != id) { Text("↓") }
@@ -257,11 +266,22 @@ internal fun DictionaryWorkspaceDialog(
                 } else {
                     val current = snapshot ?: DictionarySnapshot.Empty
                     androidx.compose.runtime.key(tab.id) {
-                        if (isOriginalLtwfGoal(tab.goalId)) {
+                        if (tab.studyMode.isNotBlank()) {
+                            DictionaryStudyPage(tab, current, original,
+                                onMode = { savePages(pages.update(tab.copy(studyMode = it))) },
+                                onLookup = { open(it, if (isOriginalLtwfGoal(tab.goalId)) tab.goalId else "") },
+                                onTest = { word -> open(word, tab.goalId, test = true) },
+                                onWebsite = { openOriginalSite() },
+                                modifier = Modifier.weight(1f))
+                        } else if (isOriginalLtwfGoal(tab.goalId)) {
+                            TextButton(onClick = { openStudy(tab.goalId) }) { Text("Start / Resume lesson") }
                             LtwfWordPage(tab,original,onUpdate={ updated -> savePages(pages.update(updated)) },
                                 onOpen={ open(it,tab.goalId) },onWebsite={ openOriginalSite() })
-                        } else DictionaryWordPage(tab, current, onUpdate = { updated -> savePages(pages.update(updated)) },
-                            onOpen = { open(it) }, onReview = { store.recordDictionaryPractice(it) })
+                        } else {
+                            if (tab.goalId.isNotBlank()) TextButton(onClick = { openStudy(tab.goalId) }) { Text("Start / Resume learning") }
+                            DictionaryWordPage(tab, current, onUpdate = { updated -> savePages(pages.update(updated)) },
+                                onOpen = { open(it) }, onReview = { store.recordDictionaryPractice(it) })
+                        }
                     }
                 }
             }
@@ -284,7 +304,7 @@ private fun DictionaryWordPage(tab: WordTab, snapshot: DictionarySnapshot, onUpd
     }
     fun openWord(word: String) {
         onUpdate(tab.copy(input = word, query = dictionaryWord(word), scroll = 0,
-            practice = dictionaryPractice(snapshot,word)))
+            practice = if (tab.practice != null) dictionaryPractice(snapshot,word) else null))
     }
     val goal = snapshot.goals.firstOrNull { it.id == tab.goalId }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = tab.scroll)
@@ -347,9 +367,12 @@ private fun DictionaryWordPage(tab: WordTab, snapshot: DictionarySnapshot, onUpd
                         } else {
                             Text("Result: " + practice.result)
                             TextButton(onClick = {
-                                val next = goal?.members?.filter { it != tab.query && it in snapshot.byWord }?.randomOrNull()
-                                openWord(next ?: tab.query)
-                            }) { Text(if (goal == null) "Practice again" else "Next word") }
+                                val words = goal?.members.orEmpty().filter { it in snapshot.byWord }
+                                val next = words.getOrNull(words.indexOf(tab.query) + 1)
+                                if (goal == null) openWord(tab.query) else if (next != null) openWord(next)
+                            }, enabled = goal == null || goal.members.filter { it in snapshot.byWord }.lastOrNull() != tab.query) {
+                                Text(if (goal == null) "Practice again" else if (goal.members.filter { it in snapshot.byWord }.lastOrNull() == tab.query) "End of goal" else "Next word")
+                            }
                         }
                     }
                     if (!practice.complete) TextButton(onClick = {
