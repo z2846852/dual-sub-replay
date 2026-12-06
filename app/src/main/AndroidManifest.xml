@@ -8,6 +8,8 @@
     <!-- Keeps a playing video's earphone controls and notification alive with the screen off. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Send to AnkiDroid (Settings → Study tools): AnkiDroid asks apps for this before they add cards. -->
     <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
     <!-- Check for updates (drawer) and Update automatically: the app installs its own newer
@@ -104,6 +106,9 @@
                 <data android:scheme="dualsubreplay" android:host="setup" />
             </intent-filter>
         </activity>
+
+        <service android:name=".listening.OfflineAudioDownloadService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Separate offline TTS playback; original YouTube foreground service remains unchanged. -->
         <service

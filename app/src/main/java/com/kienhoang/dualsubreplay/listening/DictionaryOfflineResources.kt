@@ -1,5 +1,10 @@
 package com.kienhoang.dualsubreplay.listening
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -66,6 +71,9 @@ internal fun dictionaryOfflineAudio(goal: String, cards: List<DictionaryStudyCar
             }
         }
     }
+    if (goal == CORE_360_GOAL) core360Lines(snapshot).forEach { line ->
+        add(line.word); add(line.meaning); line.sentence?.let(::add)
+    }
     return texts.toList()
 }
 
@@ -73,97 +81,58 @@ internal fun dictionaryOfflineAudio(goal: String, cards: List<DictionaryStudyCar
 internal fun DictionaryOfflineDialog(goal: String, cards: List<DictionaryStudyCard>, snapshot: DictionarySnapshot, original: LtwfOriginal, onClose: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val voice = remember(context) { ListeningNaturalVoice(context) }
-    val pages = remember(context) { OriginalLessonCache(context) }
-    val scope = rememberCoroutineScope()
-    var job by remember { mutableStateOf<Job?>(null) }
-    var texts by remember(goal, cards, snapshot, original) { mutableStateOf<List<String>?>(null) }
-    val groups = remember(goal, cards) {
-        if (goal == LTWF_COURSE) cards.mapNotNull { ltwfGroupForRecord(it.id) }.distinct() else emptyList()
+    val task by OfflineAudioDownloadService.state.collectAsState()
+    var request by remember(goal) { mutableStateOf<OfflineAudioBatch?>(null) }
+    var ready by remember(goal) { mutableIntStateOf(0) }
+    var bytes by remember(goal) { mutableLongStateOf(0L) }
+    var status by remember(goal) { mutableStateOf("") }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        request?.let { status = OfflineAudioDownloadService.start(context, it).orEmpty() }
     }
-    var ready by remember { mutableIntStateOf(0) }
-    var failed by remember { mutableIntStateOf(0) }
-    var failureDetail by remember { mutableStateOf("") }
-    var bytes by remember { mutableLongStateOf(0L) }
-    var pagesReady by remember { mutableIntStateOf(0) }
-    var status by remember { mutableStateOf("Checking local files…") }
-    suspend fun refresh(items: List<String>) {
-        val result = withContext(Dispatchers.IO) {
-            val files = items.mapNotNull(voice::cached)
-            files.size to files.sumOf { it.length() }
+    LaunchedEffect(goal, cards, snapshot, original, task.running) {
+        val batch = withContext(Dispatchers.IO) {
+            val groups = if (goal == LTWF_COURSE) cards.mapNotNull { ltwfGroupForRecord(it.id) }.distinct() else emptyList()
+            OfflineAudioBatch(goal, dictionaryOfflineAudio(goal, cards, snapshot, original), groups)
         }
-        ready = result.first
-        bytes = result.second
+        request = batch
+        if (!task.running || task.goal != goal) {
+            val local = withContext(Dispatchers.IO) { batch.texts.mapNotNull(voice::cached) }
+            ready = local.size
+            bytes = local.sumOf { it.length() }
+        }
     }
-    LaunchedEffect(goal, cards, snapshot, original) {
-        val items = withContext(Dispatchers.Default) { dictionaryOfflineAudio(goal, cards, snapshot, original) }
-        texts = items
-        refresh(items)
-        status = "Ready to download missing audio."
-    }
-    Dialog(onDismissRequest = { job?.cancel(); onClose() }) {
+    Dialog(onDismissRequest = onClose) {
         Surface(shape = MaterialTheme.shapes.large) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Offline learning resources", style = MaterialTheme.typography.titleLarge)
-                Text(cards.size.toString() + " course records · " + (texts?.size ?: 0) + " unique audio clips")
-                Text("Google audio: " + ready + "/" + (texts?.size ?: 0) +
-                    " · " + String.format(Locale.ROOT, "%.1f MB", bytes / 1048576.0))
-                val total = texts?.size ?: 0
-                LinearProgressIndicator(progress = { if (total == 0) 0f else ready.toFloat() / total }, modifier = Modifier.fillMaxWidth())
-                if (groups.isNotEmpty()) Text("Original page bundles verified this run: " + pagesReady + "/" + groups.size)
-                if (failed > 0) Text("Failed this run: " + failed + " · retry missing files only", color = MaterialTheme.colorScheme.error)
-                if (failureDetail.isNotBlank()) Text(failureDetail, color = MaterialTheme.colorScheme.error)
-                Text(status)
-                Text("Saved MP3s are permanent app data, not temporary cache. Reopening or updating Replay does not clear them. Uninstalling or clearing app data removes them.", style = MaterialTheme.typography.bodySmall)
-                Button(enabled = texts != null && job == null, onClick = {
-                    val items = texts.orEmpty()
-                    job = scope.launch {
-                        failed = 0
-                        failureDetail = ""
-                        pagesReady = 0
-                        try {
-                            var consecutive = 0
-                            refresh(items)
-                            for ((index, text) in items.withIndex()) {
-                                ensureActive()
-                                if (withContext(Dispatchers.IO) { voice.cached(text) } != null) continue
-                                status = "Downloading Google audio " + (ready + 1) + "/" + items.size
-                                var reason = ""
-                                val file = voice.cachedOrDownloadWithReason(text) { reason = it }
-                                if (file != null) {
-                                    ready++; bytes += file.length(); consecutive = 0
-                                } else {
-                                    failed++; consecutive++
-                                    // Keep the initiating reason if later clips only hit cooldown.
-                                    if (failureDetail.isEmpty() || !reason.contains("暂时冷却"))
-                                        failureDetail = "第 ${index + 1} 段：${reason.ifBlank { "未知下载错误" }}"
-                                    if (consecutive >= 3 || reason.contains("HTTP 429") || reason.contains("本机可用空间不足")) {
-                                        consecutive = 3
-                                        break
-                                    }
-                                }
-                                delay(350)
-                            }
-                            if (consecutive < 3) for (group in groups) {
-                                ensureActive()
-                                status = "Saving original lesson " + group
-                                val ok = withContext(Dispatchers.IO) { runInterruptible { pages.downloadGroup(group) } }
-                                if (ok) pagesReady++ else failed++
-                            }
-                            refresh(items)
-                            status = if (ready == items.size && pagesReady == groups.size)
-                                "All listed audio and static lesson bundles saved. Speech recognition and dynamic quiz behavior depend on the device."
-                            else "Some resources are missing. Tap download again to resume."
-                        } catch (cancelled: CancellationException) {
-                            status = "Paused. Completed files are retained."
-                            throw cancelled
-                        } catch (_: Exception) {
-                            status = "Download interrupted. Completed files are retained."
-                        } finally { job = null }
+                val batch = request
+                val current = task.takeIf { it.goal == goal }
+                val total = current?.total ?: batch?.texts?.size ?: 0
+                val done = current?.ready ?: ready
+                val size = current?.bytes ?: bytes
+                Text("离线学习资源", style = MaterialTheme.typography.titleLarge)
+                Text("Google 音频：$done / $total · " + String.format(Locale.ROOT, "%.1f MB", size / 1048576.0))
+                LinearProgressIndicator(progress = { if (total == 0) 0f else done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+                if (batch?.groups?.isNotEmpty() == true) {
+                    Text("本轮原版课件：${current?.pagesReady ?: 0} / ${batch.groups.size}")
+                }
+                current?.failure?.takeIf { it.isNotBlank() }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Text(status.ifBlank {
+                    when {
+                        current != null -> current.status
+                        task.running -> "另一个词包正在后台下载。"
+                        batch == null -> "正在检查已有文件…"
+                        else -> "关闭此窗不会暂停下载。"
                     }
-                }, modifier = Modifier.fillMaxWidth()) { Text("Download / resume all missing") }
+                })
+                Button(enabled = batch != null && !task.running && total > 0, onClick = {
+                    status = ""
+                    if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else if (batch != null) status = OfflineAudioDownloadService.start(context, batch).orEmpty()
+                }, modifier = Modifier.fillMaxWidth()) { Text("后台下载 / 续传") }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(enabled = job != null, onClick = { job?.cancel() }) { Text("Pause") }
-                    TextButton(onClick = { job?.cancel(); onClose() }) { Text("Close") }
+                    TextButton(enabled = current?.running == true, onClick = { OfflineAudioDownloadService.pause(context) }) { Text("暂停") }
+                    TextButton(onClick = onClose) { Text("关闭") }
                 }
             }
         }
