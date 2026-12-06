@@ -25,6 +25,10 @@ internal fun safeReplayCrashStack(error: Throwable): String =
         repeat(3) {
             val cause = next ?: return@buildString
             appendLine(crashSymbol(cause.javaClass.name))
+            if (cause is java.util.regex.PatternSyntaxException) {
+                // Do not log pattern or exception message (they can contain user input).
+                appendLine("  Regex error index: ${cause.index}")
+            }
             cause.stackTrace.take(24).forEach { frame ->
                 append("  at ")
                 append(crashSymbol(frame.className))

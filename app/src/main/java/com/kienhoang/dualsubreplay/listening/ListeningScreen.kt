@@ -102,8 +102,8 @@ internal fun ListeningScreen(
     val state by store.state.collectAsStateWithLifecycle()
     val status by github.status.collectAsStateWithLifecycle()
     val playback by ListeningPlayback.state.collectAsStateWithLifecycle()
-    var currentId by remember { mutableStateOf<String?>(null) }
-    var sitcomMode by remember { mutableStateOf(false) }
+    var currentId by com.kienhoang.dualsubreplay.ui.rememberReplayPage("listening.pack")
+    var sitcomMode by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.sitcom")
     var sitcomSeason by remember { mutableStateOf(1) }
     val packSort = store.recallSort()
     val activePersonalIds = remember(state.packs, state.recallRevision) {
@@ -137,19 +137,19 @@ internal fun ListeningScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var showUploadReview by remember { mutableStateOf(false) }
     var focusedReviewLine by remember { mutableStateOf<String?>(null) }
-    var recallMode by remember { mutableStateOf(startInRecall) }
+    var recallMode by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.recall", startInRecall)
     var initialRecallPlayed by remember { mutableStateOf(false) }
     var recallIndex by remember(pack?.id) { mutableStateOf(pack?.let(store::recallPosition) ?: 0) }
     var wrongOnly by remember(pack?.id) { mutableStateOf(false) }
     var reviewMode by remember { mutableStateOf(false) }
-    var reviewWord by remember { mutableStateOf<String?>(null) }
+    var reviewWord by com.kienhoang.dualsubreplay.ui.rememberReplayPage("listening.review_word")
     var answerVisible by remember { mutableStateOf(false) }
     var rawEditor by remember { mutableStateOf<ListeningReflectionRequest?>(null) }
     var delayedReviewOpen by remember { mutableStateOf(false) }
     var weaknessOpen by remember { mutableStateOf(false) }
-    var overviewOpen by remember { mutableStateOf(startInOverview) }
-    var overviewVocabOpen by remember { mutableStateOf(false) }
-    var practicalModule by remember { mutableStateOf<String?>(null) }
+    var overviewOpen by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.overview", startInOverview)
+    var overviewVocabOpen by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.review")
+    var practicalModule by com.kienhoang.dualsubreplay.ui.rememberReplayPage("listening.module")
     var adaptiveTasks by remember { mutableStateOf<List<AdaptiveTask>?>(null) }
     var adaptiveMinutes by remember { mutableIntStateOf(20) }
     var adaptiveLoading by remember { mutableStateOf(false) }

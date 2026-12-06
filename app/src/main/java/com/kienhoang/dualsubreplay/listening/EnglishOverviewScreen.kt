@@ -76,7 +76,7 @@ internal fun EnglishOverviewScreen(
     LaunchedEffect(state) {
         data = withContext(Dispatchers.Default) { store.overview() }
     }
-    var dictionaryOpen by remember { mutableStateOf(false) }
+    var dictionaryOpen by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.dictionary")
     val report = data
     val practical = remember(state) { store.practicalSnapshot() }
     Scaffold(topBar = {

@@ -71,8 +71,8 @@ internal fun SavedWordsScreen(
     val malformed by repository.malformedRecords.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val pronouncer = rememberWordPronouncer()
-    var search by remember { mutableStateOf("") }
-    var selectedId by remember { mutableStateOf<String?>(null) }
+    var search by rememberReplayText("vocabulary.search")
+    var selectedId by rememberReplayPage("vocabulary.word")
     var practice by remember { mutableStateOf(false) }
     var queue by remember { mutableStateOf<List<String>>(emptyList()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }

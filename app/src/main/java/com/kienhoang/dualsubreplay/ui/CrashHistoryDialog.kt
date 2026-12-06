@@ -24,7 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun CrashHistoryDialog(onDismiss: () -> Unit) {
+internal fun CrashHistoryDialog(onDismiss: () -> Unit, onGoHome: (() -> Unit)? = null) {
     val context = LocalContext.current
     val chinese = context.resources.configuration.locales[0].language == "zh"
     val title = if (chinese) "上次闪退日志" else "Last crash log"
@@ -62,7 +62,15 @@ internal fun CrashHistoryDialog(onDismiss: () -> Unit) {
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(if (chinese) "关闭" else "Close") }
+            androidx.compose.foundation.layout.Row {
+                if (onGoHome != null) {
+                    TextButton(onClick = onGoHome) { Text(if (chinese) "返回首页" else "Open home") }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(if (onGoHome != null) { if (chinese) "恢复上次页面" else "Resume last page" }
+                    else { if (chinese) "关闭" else "Close" })
+                }
+            }
         },
     )
 }

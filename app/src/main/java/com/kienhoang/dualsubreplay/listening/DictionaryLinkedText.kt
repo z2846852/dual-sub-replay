@@ -15,7 +15,31 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 
-private val dictionaryClickableWord = Regex("[A-Za-z]+(?:['’\u002D][A-Za-z]+)*")
+/** Deliberately avoid platform regex initialization: Android ICU and JVM regex differ. */
+internal fun dictionaryWordRanges(value: String): List<IntRange> {
+    fun letter(c: Char) = c in 'A'..'Z' || c in 'a'..'z'
+    fun connector(c: Char) = c == '\'' || c == '’' || c == '-'
+    val ranges = mutableListOf<IntRange>()
+    var index = 0
+    while (index < value.length) {
+        if (!letter(value[index])) {
+            index++
+            continue
+        }
+        val start = index++
+        while (index < value.length) {
+            if (letter(value[index])) {
+                index++
+            } else if (connector(value[index]) && index + 1 < value.length && letter(value[index + 1])) {
+                index += 2
+            } else {
+                break
+            }
+        }
+        ranges += start until index
+    }
+    return ranges
+}
 
 /** Keep paragraphs bounded; unusually long original entries must not create one huge layout. */
 internal fun dictionaryDisplayChunks(
@@ -57,11 +81,11 @@ internal fun DictionaryLinkedText(
             dictionaryDisplayChunks(value).map { chunk ->
                 buildAnnotatedString {
                     var start = 0
-                    for (match in dictionaryClickableWord.findAll(chunk)) {
-                        append(chunk.substring(start, match.range.first))
-                        val word = match.value
+                    for (range in dictionaryWordRanges(chunk)) {
+                        append(chunk.substring(start, range.first))
+                        val word = chunk.substring(range)
                         withLink(LinkAnnotation.Clickable(word, style) { onOpen(word) }) { append(word) }
-                        start = match.range.last + 1
+                        start = range.last + 1
                     }
                     append(chunk.substring(start))
                 }

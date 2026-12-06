@@ -153,10 +153,23 @@ fun DualSubApp(
         // Resume uncached dialogue audio even if today's GitHub sync already ran.
         ListeningVoicePrefetch.schedule(listeningContext, listeningStore.state.value.packs)
     }
-    var showListening by remember { mutableStateOf(false) }
+    var resumePage by rememberReplayPage("root.page", "youtube")
     var listeningFromShortcut by remember { mutableStateOf(false) }
     var listeningFromOverview by remember { mutableStateOf(false) }
-    var showTranslate by remember { mutableStateOf(false) }
+    var crashChecked by remember { mutableStateOf(false) }
+    var startupCrash by remember { mutableStateOf(false) }
+    LaunchedEffect(listeningContext) {
+        val report = withContext(Dispatchers.IO) {
+            com.kienhoang.dualsubreplay.data.ReplayCrashLog.read(listeningContext)
+        }
+        val navigation = replayNavigationPreferences(listeningContext)
+        val marker = report.forClipboard().hashCode().toString()
+        if (report.available && marker != navigation.getString("seen_crash", null)) {
+            navigation.edit().putString("seen_crash", marker).apply()
+            startupCrash = true
+        }
+        crashChecked = true
+    }
     val webController = rememberYouTubeWebController()
     val pronouncer = rememberWordPronouncer()
     BindPhraseActions(
@@ -186,9 +199,8 @@ fun DualSubApp(
             StudyOffScreen.steering = false
         }
     }
-    var showVocabulary by remember { mutableStateOf(false) }
-    var expandedDictionaryWord by rememberSaveable { mutableStateOf<String?>(null) }
-    var showProgress by remember { mutableStateOf(false) }
+    // The dictionary persists its own active tab; only explicit new links select an initial word.
+    var expandedDictionaryWord by remember { mutableStateOf<String?>(null) }
     // The no-captions card's "Add a free Gemini key" opens Settings → AI assistant.
     var aiSettingsRequestId by remember { mutableLongStateOf(0L) }
     // The word card's More → Word card settings opens Settings → Word learning.
@@ -242,38 +254,41 @@ fun DualSubApp(
                     onVocabulary = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
-                        showVocabulary = true
+                        resumePage = "vocabulary"
                     },
                     onListening = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
+                        clearReplayListeningPage(listeningContext)
                         listeningFromShortcut = false
                         listeningFromOverview = false
-                        showListening = true
+                        resumePage = "listening"
                     },
                     onListeningPractice = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
+                        clearReplayListeningPage(listeningContext)
                         listeningFromShortcut = true
                         listeningFromOverview = false
-                        showListening = true
+                        resumePage = "listening"
                     },
                     onEnglishOverview = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
+                        clearReplayListeningPage(listeningContext)
                         listeningFromShortcut = false
                         listeningFromOverview = true
-                        showListening = true
+                        resumePage = "listening"
                     },
                     onTranslate = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
-                        showTranslate = true
+                        resumePage = "translate"
                     },
                     onProgress = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
-                        showProgress = true
+                        resumePage = "progress"
                     },
                     onAutoPronounceChange = viewModel::setAutoPronounce,
                     playerMode = playerMode,
@@ -332,15 +347,23 @@ fun DualSubApp(
         }
         // A setup link from the landing site or a chat asks before it changes anything.
         if (state.onboardingCompleted) PendingSetupDialog()
-        val expandedWord = expandedDictionaryWord
-        if (expandedWord != null) {
+        // A newly recorded crash is reviewable before opening a potentially failing saved route.
+        if (startupCrash) {
+            CrashHistoryDialog(
+                onDismiss = { startupCrash = false },
+                onGoHome = { resumePage = "youtube"; expandedDictionaryWord = null; startupCrash = false },
+            )
+        }
+        val restorePages = crashChecked && !startupCrash && state.onboardingCompleted &&
+            state.guideCompleted && state.dailyGoalPromptCompleted
+        if (restorePages && resumePage == "dictionary") {
             DictionaryWorkspaceDialog(
                 store = listeningStore,
                 revision = 0,
-                initialWord = expandedWord,
-                onClose = { expandedDictionaryWord = null },
+                initialWord = expandedDictionaryWord,
+                onClose = { expandedDictionaryWord = null; resumePage = "youtube" },
             )
-        } else {
+        } else if (restorePages && resumePage == "youtube") {
             state.selectedLearningWord?.let { selection ->
                 SelectedWordDialog(
                     selection,
@@ -349,7 +372,7 @@ fun DualSubApp(
                     viewModel,
                     webController,
                     pronouncer,
-                    onExpand = { expandedDictionaryWord = it },
+                    onExpand = { expandedDictionaryWord = it; resumePage = "dictionary" },
                     onOpenSettings = {
                         viewModel.selectLearningWord(null)
                         wordSettingsRequestId++
@@ -357,7 +380,7 @@ fun DualSubApp(
                 )
             }
         }
-        if (showVocabulary) {
+        if (restorePages && resumePage == "vocabulary") {
             SavedWordsScreen(
                 repository = viewModel.vocabulary,
                 onOnline = { word ->
@@ -368,32 +391,32 @@ fun DualSubApp(
                     webController.replayClip(word)
                 },
                 onPause = { webController.pause() },
-                onDismiss = { showVocabulary = false },
+                onDismiss = { resumePage = "youtube" },
             )
         }
-        if (showTranslate) {
+        if (restorePages && resumePage == "translate") {
             BilingualTranslateScreen(
                 vocabulary = viewModel.vocabulary,
-                onClose = { showTranslate = false },
+                onClose = { resumePage = "youtube" },
             )
         }
-        if (showListening) {
+        if (restorePages && resumePage == "listening") {
             ListeningScreen(
                 store = listeningStore,
                 github = listeningGitHub,
                 vocabulary = viewModel.vocabulary,
                 startInRecall = listeningFromShortcut,
                 startInOverview = listeningFromOverview,
-                onClose = { showListening = false },
+                onClose = { resumePage = "youtube" },
             )
         }
-        if (showProgress) {
+        if (restorePages && resumePage == "progress") {
             ProgressScreen(
                 repository = viewModel.immersion,
                 savedWords = savedWords,
                 goalMinutes = state.dailyGoalMinutes,
                 onGoalChange = viewModel::setDailyGoal,
-                onDismiss = { showProgress = false },
+                onDismiss = { resumePage = "youtube" },
             )
         }
     }

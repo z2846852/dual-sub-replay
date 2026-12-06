@@ -127,7 +127,9 @@ internal fun DictionaryWorkspaceDialog(
     var order by remember { mutableStateOf(prefs.getString("goal_order", "").orEmpty().split("|").filter { it.isNotBlank() }) }
     var hidden by remember { mutableStateOf(prefs.getStringSet("hidden_goals", emptySet()).orEmpty().toSet()) }
     var showHidden by remember { mutableStateOf(false) }
-    var showGoals by remember { mutableStateOf(pages.active == null) }
+    var showGoals by remember { mutableStateOf(prefs.getBoolean("show_goals", pages.active == null) || pages.active == null) }
+    // Tabs and active id are already durable; remember whether the Goals or active tab was showing.
+    androidx.compose.runtime.SideEffect { prefs.edit().putBoolean("show_goals", showGoals).apply() }
     var menu by remember { mutableStateOf("") }
     val scroll = rememberScrollState()
     fun savePages(next: WordTabs) {
