@@ -118,6 +118,16 @@ internal object PracticalStats {
                 var passed = false
                 for (row in rows.sortedBy { WeaknessIndex.eventMillis(it.optString("created_at")) }) {
                     val time = WeaknessIndex.eventMillis(row.optString("created_at"))
+                    val baseline = if (row.optString("source") == "dictionary-study-baseline")
+                        dictionaryStudyMemoryFromJson(row.optJSONObject("dictionary_memory_baseline")) else null
+                    if (baseline != null) {
+                        // A v1 snapshot has no event-by-event history. It replaces only older state.
+                        if (memory == null || baseline.lastReview > memory.lastReview) {
+                            memory = baseline
+                            passed = false
+                        }
+                        continue
+                    }
                     val grade = row.optInt("grade")
                     if (time <= 0 || grade !in 1..4) continue
                     memory = Fsrs6.review(memory,grade,time,row.optString("created_at").take(10))

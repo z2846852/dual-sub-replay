@@ -56,11 +56,11 @@ internal class WordPronouncer(
     var showSpeechSettings by mutableStateOf(false)
         private set
 
-    fun speak(
-        word: String,
-        language: String,
-    ) {
-        if (disposed || word.isBlank()) return
+    fun speak(word: String, language: String) = speak(word, language, null)
+
+    /** Optional completion callback runs only after playback actually finishes. */
+    fun speak(word: String, language: String, onFinished: ((Boolean) -> Unit)?) {
+        if (disposed || word.isBlank()) { onFinished?.invoke(false); return }
         stop()
         if (cache.lookup(word, language) == null) message = resources.getString(R.string.practice_preparing_pronunciation)
         speaking = pronunciationKey(word, language)
@@ -79,6 +79,7 @@ internal class WordPronouncer(
                         PronunciationResult.PLAYBACK_FAILED -> resources.getString(R.string.practice_speech_playback_failed)
                         PronunciationResult.INVALID_LANGUAGE -> resources.getString(R.string.practice_speech_invalid_language)
                     }
+                onFinished?.invoke(result == PronunciationResult.SPOKEN)
             }
     }
 

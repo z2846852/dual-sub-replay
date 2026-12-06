@@ -267,7 +267,7 @@ internal fun DictionaryWorkspaceDialog(
                     val current = snapshot ?: DictionarySnapshot.Empty
                     androidx.compose.runtime.key(tab.id) {
                         if (tab.studyMode.isNotBlank()) {
-                            DictionaryStudyPage(tab, current, original,
+                            DictionaryStudyPage(tab, current, original, store,
                                 onMode = { savePages(pages.update(tab.copy(studyMode = it))) },
                                 onLookup = { open(it, if (isOriginalLtwfGoal(tab.goalId)) tab.goalId else "") },
                                 onTest = { word -> open(word, tab.goalId, test = true) },

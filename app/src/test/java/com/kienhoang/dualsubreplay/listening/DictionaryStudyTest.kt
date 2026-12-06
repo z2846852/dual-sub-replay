@@ -21,6 +21,21 @@ class DictionaryStudyTest {
         assertEquals(0, dictionaryResumeIndex(emptyList(), "", emptyMap()))
     }
 
+    @Test fun originalGroupsMatchSourceBoundaries() {
+        assertEquals("1A", ltwfGroupForRecord("original:ltwf-l-1-01"))
+        assertEquals("1A", ltwfGroupForRecord("original:ltwf-l-1-04"))
+        assertEquals("1B", ltwfGroupForRecord("original:ltwf-l-1-05"))
+        assertEquals("7C", ltwfGroupForRecord("original:ltwf-l-7-13"))
+        assertEquals("12H", ltwfGroupForRecord("original:ltwf-l-12-31"))
+        assertNull(ltwfGroupForRecord("original:ltwf-l-1-32"))
+        assertNull(ltwfGroupForRecord("original:ltwf-i-1"))
+    }
+
+    @Test fun studyAndQuizUseSameSenseKey() {
+        assertEquals("dict-" + practicalDigest("entry/sense").take(32), dictionaryStudyItemId("sense:entry/sense"))
+        assertNotEquals(dictionaryStudyItemId("sense:entry/sense"), dictionaryStudyItemId("original:ltwf-l-1-01"))
+    }
+
     @Test fun originalCoursePreservesRecordOrder() {
         val original = LtwfOriginal(listOf(
             LtwfRecord("ltwf-l-1-01", "see", listOf("see"), 1, "first"),

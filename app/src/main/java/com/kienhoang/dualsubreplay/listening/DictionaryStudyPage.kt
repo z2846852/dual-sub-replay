@@ -1,6 +1,12 @@
 package com.kienhoang.dualsubreplay.listening
 
 import android.content.Context
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,7 +19,6 @@ import androidx.compose.ui.unit.dp
 import com.kienhoang.dualsubreplay.ui.rememberWordPronouncer
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.LocalDate
 
 /** Local course cards; never export the author-hosted LTWF text. */
 internal data class DictionaryStudyCard(
@@ -42,18 +47,14 @@ internal fun dictionaryResumeIndex(cards: List<DictionaryStudyCard>, cursor: Str
 /** Meaning self-recall has its own local state; audio and speaking practice do not inflate it. */
 private class DictionaryStudyMemory(context: Context) {
     private val prefs = context.getSharedPreferences("dictionary_study_v1", Context.MODE_PRIVATE)
-    fun read(id: String): Fsrs6.Memory? = runCatching {
-        val j = JSONObject(prefs.getString("memory:" + id, null) ?: return@runCatching null)
-        val days = j.getJSONArray("days")
-        Fsrs6.Memory(j.getDouble("d"), j.getDouble("s"), j.getLong("last"), j.getLong("due"),
-            j.getInt("reviews"), (0 until days.length()).map { days.getString(it) }.toSet())
+    fun legacy(id: String): Fsrs6.Memory? = runCatching {
+        if (prefs.getBoolean("migrated:" + id, false)) return@runCatching null
+        dictionaryStudyMemoryFromJson(JSONObject(prefs.getString("memory:" + id, null) ?: return@runCatching null))
     }.getOrNull()
-    fun rate(id: String, grade: Int): Fsrs6.Memory {
-        val result = Fsrs6.review(read(id), grade, System.currentTimeMillis(), LocalDate.now().toString())
-        prefs.edit().putString("memory:" + id, JSONObject().put("d", result.difficulty)
-            .put("s", result.stabilityDays).put("last", result.lastReview).put("due", result.dueAt)
-            .put("reviews", result.reviews).put("days", JSONArray(result.successfulDays.toList())).toString()).apply()
-        return result
+    fun markMigrated(ids: Set<String>) {
+        val edit = prefs.edit()
+        ids.forEach { edit.putBoolean("migrated:" + it, true) }
+        edit.apply()
     }
     fun cursor(goal: String) = prefs.getString("cursor:" + goal, "").orEmpty()
     fun saveCursor(goal: String, id: String) { prefs.edit().putString("cursor:" + goal, id).apply() }
@@ -63,7 +64,7 @@ private class DictionaryStudyMemory(context: Context) {
 
 @Composable
 internal fun DictionaryStudyPage(
-    tab: WordTab, snapshot: DictionarySnapshot, original: LtwfOriginal,
+    tab: WordTab, snapshot: DictionarySnapshot, original: LtwfOriginal, store: ListeningStore,
     onMode: (String) -> Unit, onLookup: (String) -> Unit, onTest: (String) -> Unit,
     onWebsite: () -> Unit, modifier: Modifier = Modifier,
 ) {
@@ -71,12 +72,29 @@ internal fun DictionaryStudyPage(
     val storage = remember(context) { DictionaryStudyMemory(context) }
     val cards = remember(tab.goalId, snapshot, original) { dictionaryStudyCards(tab.goalId, snapshot, original) }
     val mode = tab.studyMode
-    var memoryRevision by remember { mutableIntStateOf(0) }
-    val memories = remember(cards, memoryRevision) { cards.mapNotNull { c -> storage.read(c.id)?.let { c.id to it } }.toMap() }
+    val storeState by store.state.collectAsStateWithLifecycle()
+    LaunchedEffect(cards) {
+        val legacy = cards.mapNotNull { c -> storage.legacy(c.id)?.let { c.id to (c.word to it) } }.toMap()
+        store.migrateDictionaryStudyMemory(legacy)
+        storage.markMigrated(legacy.keys)
+    }
+    val memories = remember(cards, storeState.recallRevision) {
+        val shared = PracticalStats.progress(store.reviewableEvents()).filter { it.mode == "meaning" }.associateBy { it.id }
+        cards.mapNotNull { c -> (shared[dictionaryStudyItemId(c.id)]?.memory ?: storage.legacy(c.id))?.let { c.id to it } }.toMap()
+    }
+    val speechMemories = remember(cards, storeState.recallRevision) {
+        val shared = PracticalStats.progress(store.reviewableEvents()).filter { it.mode == "pronounce" }.associateBy { it.id }
+        cards.mapNotNull { c -> shared[dictionaryStudyItemId(c.id)]?.memory?.let { c.id to it } }.toMap()
+    }
     val due = dictionaryDueCards(cards, memories, System.currentTimeMillis())
     var index by remember(cards, mode) { mutableIntStateOf(dictionaryResumeIndex(cards, storage.cursor(tab.goalId), memories)) }
     var queue by remember(cards, mode) { mutableStateOf(due.map { it.id }) }
     var finished by remember(cards, mode) { mutableStateOf(false) }
+    var showOriginal by remember { mutableStateOf(false) }
+    var originalGroup by remember { mutableStateOf<String?>(null) }
+    var autoFollow by remember(mode) { mutableStateOf(false) }
+    var pendingSpeech by remember { mutableStateOf<String?>(null) }
+    var speechMessage by remember { mutableStateOf("") }
     var auto by remember { mutableStateOf(storage.auto()) }
     val card = if (mode == "review") queue.firstOrNull()?.let { id -> cards.firstOrNull { it.id == id } } else cards.getOrNull(index)
     var revealed by remember(card?.id, mode) { mutableStateOf(false) }
@@ -86,8 +104,18 @@ internal fun DictionaryStudyPage(
     fun say(text: String) { voice.speak(text, "en") }
     fun advance(step: Int = 1) {
         voice.stop()
+        pendingSpeech = null
+        speechMessage = ""
         if (mode == "review") { queue = queue.drop(1); return }
         val next = index + step
+        if (mode == "learn" && step > 0 && tab.goalId == LTWF_COURSE) {
+            val group = card?.let { ltwfGroupForRecord(it.id) }
+            val nextGroup = cards.getOrNull(next)?.let { ltwfGroupForRecord(it.id) }
+            if (group != null && group != nextGroup) {
+                originalGroup = group
+                showOriginal = true
+            }
+        }
         if (next in cards.indices) {
             index = next
             if (mode == "learn") storage.saveCursor(tab.goalId, cards[next].id)
@@ -96,11 +124,63 @@ internal fun DictionaryStudyPage(
             if (mode == "learn") storage.saveCursor(tab.goalId, "")
         }
     }
-    LaunchedEffect(card?.id, mode, auto, finished) {
-        voice.stop()
-        scroll.scrollTo(0)
-        if (!finished && auto && mode != "speaking") card?.let { say(it.word) }
+    val recognizer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val target = card
+        val attempted = pendingSpeech
+        pendingSpeech = null
+        if (target != null && attempted == target.id && mode == "speaking") {
+            val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (result.resultCode != Activity.RESULT_OK || heard.isBlank()) {
+                autoFollow = false
+                speechMessage = "No recognition result. Retry when ready."
+            } else {
+                val passed = ListeningRecallCheck.compare(target.word, heard).perfect
+                store.recordDictionaryStudy(target.id, target.word, if (passed) 3 else 1, "pronounce")
+                if (passed && autoFollow) advance()
+                else {
+                    autoFollow = false
+                    speechMessage = if (passed) "Matched: " + heard else "Expected: " + target.word + " · Heard: " + heard
+                }
+            }
+        }
     }
+    fun startFollow(target: DictionaryStudyCard) {
+        if (pendingSpeech != null) return
+        speechMessage = "Playing reference…"
+        pendingSpeech = target.id
+        voice.speak(target.word, "en") { played ->
+            if (pendingSpeech == target.id) {
+                if (!played) {
+                    pendingSpeech = null
+                    autoFollow = false
+                    speechMessage = "Reference audio unavailable. Retry."
+                } else {
+                    speechMessage = "Speak now"
+                    try {
+                        recognizer.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
+                            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Repeat: " + target.word))
+                    } catch (_: Exception) {
+                        pendingSpeech = null
+                        autoFollow = false
+                        speechMessage = "Speech recognition service unavailable."
+                    }
+                }
+            }
+        }
+    }
+    LaunchedEffect(card?.id, mode, auto, finished, showOriginal, autoFollow) {
+        voice.stop()
+        pendingSpeech = null
+        scroll.scrollTo(0)
+        if (!finished && !showOriginal) {
+            if (mode == "speaking" && autoFollow) card?.let { startFollow(it) }
+            else if (auto && mode != "speaking") card?.let { say(it.word) }
+        }
+    }
+    if (showOriginal) OriginalLessonDialog(originalGroup) { showOriginal = false }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             listOf("learn" to "Learn", "review" to "Review", "listening" to "Listen", "speaking" to "Speak").forEach { (id, label) ->
@@ -108,7 +188,8 @@ internal fun DictionaryStudyPage(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Rated " + memories.size + "/" + cards.size + " · Due " + due.size,
+            Text(if (mode == "speaking") "Speech attempts " + speechMemories.size + "/" + cards.size
+                else "Rated " + memories.size + "/" + cards.size + " · Due " + due.size,
                 modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
             Text("Auto audio", style = MaterialTheme.typography.labelSmall)
             Switch(checked = auto, onCheckedChange = { auto = it; storage.saveAuto(it) })
@@ -136,24 +217,45 @@ internal fun DictionaryStudyPage(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (mode != "listening" || revealed) Text(current.word, style = MaterialTheme.typography.headlineLarge)
                     else Text("Listen and recall the word", style = MaterialTheme.typography.titleLarge)
-                    if (mode == "speaking" && !revealed) Text("Say the word aloud first, then compare with the reference.")
-                    if (mode != "speaking" || revealed) TextButton(onClick = { say(current.word) }) { Text("Play word") }
-                    if (!revealed) Button(onClick = { revealed = true; if (mode == "speaking") say(current.word) }) {
+                    if (mode == "speaking") {
+                        Text("Reference plays, then the phone's speech recognizer checks the spoken word. This is a recognition check, not an acoustic pronunciation score.")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Auto follow & advance", modifier = Modifier.weight(1f))
+                            Switch(checked = autoFollow, onCheckedChange = {
+                                if (!it) { voice.stop(); pendingSpeech = null; speechMessage = "" }
+                                autoFollow = it
+                            })
+                        }
+                        Button(enabled = pendingSpeech == null, onClick = { startFollow(current) }) { Text("Play & repeat") }
+                        if (speechMessage.isNotBlank()) Text(speechMessage)
+                    }
+                    if (mode != "speaking" || revealed) TextButton(enabled = pendingSpeech == null, onClick = { say(current.word) }) { Text("Play word") }
+                    if (!revealed) Button(enabled = pendingSpeech == null, onClick = { revealed = true; if (mode == "speaking") say(current.word) }) {
                         Text(if (mode == "speaking") "Play reference & show meaning" else "Show meaning")
                     } else {
-                        fun selectWord(word: String) { selected = word; say(word) }
+                        fun selectWord(word: String) { if (pendingSpeech == null) { selected = word; say(word) } }
+                        if (tab.goalId == LTWF_COURSE && current.detail.startsWith("Lesson ") &&
+                            (current.id.startsWith("original:ltwf-l-1-") || current.id.startsWith("original:ltwf-l-2-"))) {
+                            OriginalWordIllustrations(current.id)
+                        }
                         DictionaryLinkedText(current.meaning, ::selectWord)
-                        TextButton(onClick = { say(current.meaning.take(400)) }) { Text("Read meaning") }
+                        TextButton(enabled = pendingSpeech == null, onClick = { say(current.meaning.take(400)) }) { Text("Read meaning") }
                         current.examples.take(5).forEach { example ->
                             DictionaryLinkedText(example, ::selectWord)
-                            TextButton(onClick = { say(example) }) { Text("Play example") }
+                            TextButton(enabled = pendingSpeech == null, onClick = { say(example) }) { Text("Play example") }
                         }
                         if (selected.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(selected, Modifier.weight(1f))
-                            TextButton(onClick = { voice.stop(); onLookup(selected) }) { Text("Look up ↗") }
+                            TextButton(enabled = pendingSpeech == null, onClick = { voice.stop(); onLookup(selected) }) { Text("Look up ↗") }
                             TextButton(onClick = { selected = "" }) { Text("×") }
                         }
-                        if (isOriginalLtwfGoal(tab.goalId)) TextButton(onClick = onWebsite) { Text("Original illustrations & quizzes") }
+                        if (isOriginalLtwfGoal(tab.goalId)) TextButton(onClick = {
+                            autoFollow = false
+                            pendingSpeech = null
+                            voice.stop()
+                            originalGroup = ltwfGroupForRecord(current.id)
+                            showOriginal = true
+                        }) { Text("Original illustrations & quiz") }
                         else if (mode == "learn") TextButton(onClick = { voice.stop(); onTest(current.word) }) { Text("Meaning quiz") }
                     }
                 }
@@ -166,16 +268,15 @@ internal fun DictionaryStudyPage(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(1 to "Again", 2 to "Hard", 3 to "Good").forEach { (grade, label) ->
                     OutlinedButton(modifier = Modifier.weight(1f), onClick = {
-                        storage.rate(current.id, grade)
-                        memoryRevision++
+                        store.recordDictionaryStudy(current.id, current.word, grade, "meaning")
                         advance()
                     }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text(label) }
                 }
             }
-        } else if (revealed) Text("Self-practice only · no automatic speaking or listening score.", style = MaterialTheme.typography.labelSmall)
+        } else if (revealed && mode == "listening") Text("Self-practice only · no automatic listening score.", style = MaterialTheme.typography.labelSmall)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(enabled = mode != "review" && index > 0, onClick = { advance(-1) }) { Text("Previous") }
-            TextButton(onClick = { advance() }) { Text(if (mode == "review") "Skip" else "Next") }
+            TextButton(enabled = pendingSpeech == null && mode != "review" && index > 0, onClick = { autoFollow = false; advance(-1) }) { Text("Previous") }
+            TextButton(enabled = pendingSpeech == null, onClick = { autoFollow = false; advance() }) { Text(if (mode == "review") "Skip" else "Next") }
         }
     }
 }

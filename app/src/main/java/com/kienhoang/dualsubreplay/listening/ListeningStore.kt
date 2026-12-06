@@ -411,6 +411,40 @@ internal class ListeningStore(
         changedRecall()
     }
 
+    /** Meaning and speech recognition share the existing immutable outbox, but use distinct modes. */
+    @Synchronized fun recordDictionaryStudy(cardId: String, word: String, grade: Int, mode: String) {
+        require(grade in 1..4 && mode in setOf("meaning", "pronounce"))
+        val itemId = dictionaryStudyItemId(cardId)
+        val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
+        events.put(event("practical_review", word, "practical-vocabulary", itemId)
+            .put("item_id", itemId).put("skill", if (mode == "meaning") "vocabulary" else "speaking")
+            .put("mode", mode).put("grade", grade).put("passed", grade >= 3)
+            .put("self_assessed", mode == "meaning").put("source", "dictionary-study")
+            .put("dictionary_card_id", cardId).put("fsrs_version", Fsrs6.VERSION))
+        changedRecall()
+    }
+
+    /** Preserve old local FSRS snapshots as migration baselines, without inventing past attempts. */
+    @Synchronized fun migrateDictionaryStudyMemory(cards: Map<String, Pair<String, Fsrs6.Memory>>) {
+        if (cards.isEmpty()) return
+        val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
+        val ids = (0 until events.length()).map { events.getJSONObject(it).optString("id") }.toMutableSet()
+        var changed = false
+        for ((cardId, value) in cards) {
+            val (word, memory) = value
+            val itemId = dictionaryStudyItemId(cardId)
+            val id = java.util.UUID.nameUUIDFromBytes(("dictionary-baseline/" + cardId + "/" + memory.lastReview).toByteArray(Charsets.UTF_8)).toString()
+            if (!ids.add(id)) continue
+            events.put(event("practical_review", word, "practical-vocabulary", itemId)
+                .put("id", id).put("created_at", java.time.Instant.ofEpochMilli(memory.lastReview).toString())
+                .put("item_id", itemId).put("skill", "vocabulary").put("mode", "meaning")
+                .put("source", "dictionary-study-baseline").put("self_assessed", true)
+                .put("dictionary_card_id", cardId).put("dictionary_memory_baseline", dictionaryStudyMemoryJson(memory)))
+            changed = true
+        }
+        if (changed) changedRecall()
+    }
+
     @Synchronized fun recordPracticalReview(id: String, mode: String, passed: Boolean) {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,100}")))
         val skill = when (mode) {
