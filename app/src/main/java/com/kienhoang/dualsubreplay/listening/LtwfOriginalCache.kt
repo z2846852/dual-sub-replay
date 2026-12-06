@@ -34,7 +34,8 @@ internal data class LtwfOriginal(val lessons: List<LtwfRecord>, val index: List<
 
 private val lessonStart = Regex("""^(\d{1,2})-(\d{2})\.\s*(.*)$""")
 private val indexStart = Regex("""^#\s*INDEX:\s*(.+?)\s*=\s*(.*)$""")
-private val markedWord = Regex("""\{([^{}]+)}""")
+// Escape both braces: Android ICU rejects a bare closing brace (JVM accepts it).
+private val markedWord = Regex("""\{([^{}]+)\}""")
 private fun ltwfKey(text: String) = dictionaryWord(text.replace('_',' '))
 
 internal fun parseLtwfOriginal(lessonText: String, indexText: String, strict: Boolean = true): LtwfOriginal {
