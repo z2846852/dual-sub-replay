@@ -42,11 +42,25 @@ class EnglishOverviewStatsTest {
             event("old", "raw_note").put("deleted", true))
         val year = OverviewStats.daily(rows, LocalDate.parse("2026-12-01"), 366)
         assertEquals(366, year.size)
-        assertEquals(listOf(1, 1, 1, 1), year.single { it.date == "2026-04-02" }.calendarCounts())
+        assertEquals(listOf(0, 1, 3, 0), year.single { it.date == "2026-04-02" }.calendarCounts())
         assertEquals(listOf(0, 0, 0, 0), year.last().calendarCounts())
         assertEquals(true, year.takeLast(30).all { it.calendarCounts().sum() == 0 })
     }
 
+    @Test fun calendarSeparatesVocabularyReviewAndRealEnglishVideoTime() {
+        val date = "2026-12-01T12:00:00+08:00"
+        fun vocab(id: String, mode: String) = JSONObject().put("id", id).put("type", "practical_review")
+            .put("created_at", date).put("skill", "vocabulary").put("item_id", "word")
+            .put("grade", 3).put("study_mode", mode)
+        val day = LocalDate.parse("2026-12-01")
+        val rows = listOf(vocab("a","learn"), vocab("b","learn"), vocab("c","review"),
+            vocab("d","learn").put("source","dictionary-study-baseline"), check("e",date,"1"))
+        val video = listOf(com.kienhoang.dualsubreplay.data.ImmersionDay(day,"en",90_000,1),
+            com.kienhoang.dualsubreplay.data.ImmersionDay(day,"zh",900_000,1))
+        val result = OverviewStats.daily(rows, day, 1).withVideoActivity(video).single()
+        assertEquals(listOf(1,1,1,2), result.calendarCounts())
+        assertEquals(90_000L, result.videoMs)
+    }
     @Test fun groupsEventsByBeijingCalendarDay() {
         assertEquals("2026-12-02", OverviewStats.dateOf("2026-12-01T16:00:00Z"))
         assertNull(OverviewStats.dateOf("invalid"))

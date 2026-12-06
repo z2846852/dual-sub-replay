@@ -81,6 +81,12 @@ internal fun ListeningScreen(
     vocabulary: VocabularyRepository,
     startInRecall: Boolean = false,
     startInOverview: Boolean = false,
+    homeMode: Boolean = false,
+    immersionDays: List<com.kienhoang.dualsubreplay.data.ImmersionDay> = emptyList(),
+    onOpenVideo: () -> Unit = {},
+    onOpenVideoStats: () -> Unit = {},
+    onOpenTranslate: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -147,9 +153,9 @@ internal fun ListeningScreen(
     var rawEditor by remember { mutableStateOf<ListeningReflectionRequest?>(null) }
     var delayedReviewOpen by remember { mutableStateOf(false) }
     var weaknessOpen by remember { mutableStateOf(false) }
-    var overviewOpen by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.overview", startInOverview)
-    var overviewVocabOpen by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.review")
-    var practicalModule by com.kienhoang.dualsubreplay.ui.rememberReplayPage("listening.module")
+    var overviewOpen by remember { mutableStateOf(startInOverview) }
+    var overviewVocabOpen by remember { mutableStateOf(false) }
+    var practicalModule by remember { mutableStateOf<String?>(null) }
     var adaptiveTasks by remember { mutableStateOf<List<AdaptiveTask>?>(null) }
     var adaptiveMinutes by remember { mutableIntStateOf(20) }
     var adaptiveLoading by remember { mutableStateOf(false) }
@@ -195,8 +201,8 @@ internal fun ListeningScreen(
         }
     }
 
-    LaunchedEffect(sitcomMode, connected) {
-        if (sitcomMode && connected) {
+    LaunchedEffect(sitcomMode, connected, overviewOpen) {
+        if (sitcomMode && connected && !overviewOpen) {
             busy = true
             try {
                 message = github.downloadAllSeries()
@@ -206,7 +212,10 @@ internal fun ListeningScreen(
         }
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    fun returnToOverview() { ListeningPlayback.stop(ctx); overviewOpen = true }
+    val closePage = { if (homeMode && !overviewOpen) returnToOverview() else onClose() }
+    androidx.activity.compose.BackHandler(enabled = homeMode && !overviewOpen) { returnToOverview() }
+    ListeningHomeContainer(homeMode, closePage) {
         Surface(Modifier.fillMaxSize()) {
             if (overviewOpen) {
                 EnglishOverviewScreen(
@@ -215,7 +224,14 @@ internal fun ListeningScreen(
                     syncStatus = if (message.isNotBlank()) message else status,
                     connected = connected,
                     busy = busy,
-                    onClose = onClose,
+                    onClose = closePage,
+                    homeMode = homeMode,
+                    immersionDays = immersionDays,
+                    onOpenVideo = { ListeningPlayback.stop(ctx); onOpenVideo() },
+                    onOpenVideoStats = onOpenVideoStats,
+                    onOpenTranslate = onOpenTranslate,
+                    onOpenSettings = onOpenSettings,
+                    onRecallBrowse = { ListeningPlayback.stop(ctx); recallMode = true; overviewOpen = false },
                     onRefresh = {
                         if (connected && !busy) {
                             busy = true
@@ -260,7 +276,7 @@ internal fun ListeningScreen(
                     TextButton(onClick = { ListeningPlayback.stop(ctx); overviewOpen = true }) { Text("English") }
                     TextButton(onClick = { openWeakness() }) { Text("弱点库") }
                     TextButton(onClick = { showSettings = !showSettings }) { Text("设置") }
-                    IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = "返回 YouTube") }
+                    IconButton(onClick = closePage) { Icon(Icons.Default.Close, contentDescription = if (homeMode) "返回总览" else "返回 Replay") }
                 }
             }) { inner ->
                 LazyColumn(
@@ -1410,3 +1426,8 @@ internal fun ListeningScreen(
 }
 
 private fun ListeningLine.textZh(): String = zh
+
+@Composable
+private fun ListeningHomeContainer(home: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    if (home) content() else Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) { content() }
+}

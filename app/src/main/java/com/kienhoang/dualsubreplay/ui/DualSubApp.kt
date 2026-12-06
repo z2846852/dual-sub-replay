@@ -127,6 +127,7 @@ fun DualSubApp(
     externalSettingsRequestId: Long = 0L,
     fullscreenLearningOverlay: (@Composable BoxScope.() -> Unit)? = null,
     onNavigationVisibilityChange: (Boolean) -> Unit = {},
+    onVideoVisibilityChange: (Boolean) -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LifecycleStartEffect(viewModel) {
@@ -153,7 +154,21 @@ fun DualSubApp(
         // Resume uncached dialogue audio even if today's GitHub sync already ran.
         ListeningVoicePrefetch.schedule(listeningContext, listeningStore.state.value.packs)
     }
-    var resumePage by rememberReplayPage("root.page", "youtube")
+    // Cold start always opens English. Rotation preserves the current session, not a previous process's video route.
+    val isTv = LocalTvLayout.current
+    var resumePage by rememberSaveable { mutableStateOf<String?>(if (isTv) "youtube" else "overview") }
+    var videoOpened by rememberSaveable { mutableStateOf(isTv) }
+    val immersionDays by viewModel.immersion.days.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel) { viewModel.immersion.refresh() }
+    fun openVideoPage() { videoOpened = true; resumePage = "youtube" }
+    fun returnFromPage() { resumePage = if (videoOpened) "youtube" else "overview" }
+    fun openOverviewPage() { videoOpened = false; resumePage = "overview" }
+    LaunchedEffect(state.browserNavigationRequestId) {
+        // Explicit shared video links must still open the player from the cold-start home.
+        if (state.browserNavigationRequestId > 0) openVideoPage()
+    }
+    val videoVisible = resumePage == "youtube" && state.onboardingCompleted && state.guideCompleted && state.dailyGoalPromptCompleted
+    LaunchedEffect(videoVisible) { onVideoVisibilityChange(videoVisible) }
     var listeningFromShortcut by remember { mutableStateOf(false) }
     var listeningFromOverview by remember { mutableStateOf(false) }
     var crashChecked by remember { mutableStateOf(false) }
@@ -243,7 +258,7 @@ fun DualSubApp(
             GuideScreen(onFinish = viewModel::completeGuide)
         } else if (!state.dailyGoalPromptCompleted) {
             DailyGoalSetupScreen(onFinish = viewModel::completeDailyGoalPrompt)
-        } else {
+        } else if ((videoOpened && resumePage != "overview") || resumePage == "settings") {
             CompositionLocalProvider(
                 LocalLineLoop provides studyRunner.lineLoop,
                 LocalDictation provides studyRunner.dictation,
@@ -253,6 +268,8 @@ fun DualSubApp(
             ) {
                 DualSubExperience(
                     state = state,
+                    renderPlayer = resumePage != "settings",
+                    onCloseSettings = { returnFromPage() },
                     webController = webController,
                     onVocabulary = {
                         viewModel.selectLearningWord(null)
@@ -278,10 +295,9 @@ fun DualSubApp(
                     onEnglishOverview = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
-                        clearReplayListeningPage(listeningContext)
                         listeningFromShortcut = false
                         listeningFromOverview = true
-                        resumePage = "listening"
+                        openOverviewPage()
                     },
                     onTranslate = {
                         viewModel.selectLearningWord(null)
@@ -348,23 +364,34 @@ fun DualSubApp(
                 )
             }
         }
+        if (!videoOpened || resumePage == "settings" || resumePage == "overview") {
+            AppUpdateDialogHost()
+            AppNoticesHost()
+        }
         // A setup link from the landing site or a chat asks before it changes anything.
         if (state.onboardingCompleted) PendingSetupDialog()
         // A newly recorded crash is reviewable before opening a potentially failing saved route.
         if (startupCrash) {
             CrashHistoryDialog(
                 onDismiss = { startupCrash = false },
-                onGoHome = { resumePage = "youtube"; expandedDictionaryWord = null; startupCrash = false },
+                onGoHome = { openOverviewPage(); expandedDictionaryWord = null; startupCrash = false },
             )
         }
         val restorePages = crashChecked && !startupCrash && state.onboardingCompleted &&
             state.guideCompleted && state.dailyGoalPromptCompleted
+        if (restorePages && resumePage == "youtube" && !isTv) {
+            androidx.activity.compose.BackHandler(enabled = !navigationMenuOpen.collectAsStateWithLifecycle().value &&
+                state.selectedLearningWord == null && !youtubeFullscreenActive.collectAsStateWithLifecycle().value) {
+                webController.pause()
+                openOverviewPage()
+            }
+        }
         if (restorePages && resumePage == "dictionary") {
             DictionaryWorkspaceDialog(
                 store = listeningStore,
                 revision = 0,
                 initialWord = expandedDictionaryWord,
-                onClose = { expandedDictionaryWord = null; resumePage = "youtube" },
+                onClose = { expandedDictionaryWord = null; returnFromPage() },
             )
         } else if (restorePages && resumePage == "youtube") {
             state.selectedLearningWord?.let { selection ->
@@ -394,24 +421,33 @@ fun DualSubApp(
                     webController.replayClip(word)
                 },
                 onPause = { webController.pause() },
-                onDismiss = { resumePage = "youtube" },
+                onDismiss = { returnFromPage() },
             )
         }
         if (restorePages && resumePage == "translate") {
             BilingualTranslateScreen(
                 vocabulary = viewModel.vocabulary,
-                onClose = { resumePage = "youtube" },
+                onClose = { returnFromPage() },
             )
         }
-        if (restorePages && resumePage == "listening") {
-            ListeningScreen(
-                store = listeningStore,
-                github = listeningGitHub,
-                vocabulary = viewModel.vocabulary,
-                startInRecall = listeningFromShortcut,
-                startInOverview = listeningFromOverview,
-                onClose = { resumePage = "youtube" },
-            )
+        if (restorePages && (resumePage == "listening" || resumePage == "overview")) {
+            val home = resumePage == "overview"
+            key(home) {
+                ListeningScreen(
+                    store = listeningStore,
+                    github = listeningGitHub,
+                    vocabulary = viewModel.vocabulary,
+                    startInRecall = !home && listeningFromShortcut,
+                    startInOverview = home || listeningFromOverview,
+                    homeMode = home,
+                    immersionDays = immersionDays,
+                    onOpenVideo = { openVideoPage() },
+                    onOpenVideoStats = { resumePage = "progress" },
+                    onOpenTranslate = { resumePage = "translate" },
+                    onOpenSettings = { resumePage = "settings" },
+                    onClose = { returnFromPage() },
+                )
+            }
         }
         if (restorePages && resumePage == "progress") {
             ProgressScreen(
@@ -419,7 +455,7 @@ fun DualSubApp(
                 savedWords = savedWords,
                 goalMinutes = state.dailyGoalMinutes,
                 onGoalChange = viewModel::setDailyGoal,
-                onDismiss = { resumePage = "youtube" },
+                onDismiss = { returnFromPage() },
             )
         }
     }
@@ -510,6 +546,8 @@ private fun SelectedWordDialog(
 @Suppress("LongMethod")
 private fun DualSubExperience(
     state: DualSubUiState,
+    renderPlayer: Boolean = true,
+    onCloseSettings: () -> Unit = {},
     webController: YouTubeWebController,
     onVocabulary: () -> Unit,
     onListening: () -> Unit,
@@ -570,7 +608,7 @@ private fun DualSubExperience(
 ) {
     // The assistant panel beside the app may pause, replay and change the speed of the page video.
     BindAiPlayerControls(webController)
-    var showSettings by remember { mutableStateOf(false) }
+    var showSettings by remember(renderPlayer) { mutableStateOf(!renderPlayer) }
     // Kept while the app runs, so the settings page reopens where it was (owner request 2026-10-31).
     val settingsPageMemory = remember { SettingsPageMemory() }
     var settingsJumpSection by remember { mutableStateOf<MoreSettingsSection?>(null) }
@@ -651,6 +689,7 @@ private fun DualSubExperience(
     val snackbars = remember { SnackbarHostState() }
     val pageTabActions = rememberPageTabActions(tabActions, state.browserTabs, snackbars)
 
+    if (renderPlayer) {
     AppNavigation(
         onPractice = onVocabulary,
         onListening = onListening,
@@ -843,7 +882,8 @@ private fun DualSubExperience(
         onHomeShownChange = { tvHomeShown = it },
         actions = TvLayerActions(onOpenVideo, tabActions, onShowSubtitles, onVocabulary, onProgress) { showSettings = true },
     )
-    if (showQuickSettings) {
+    }
+    if (showQuickSettings && renderPlayer) {
         QuickLanguageSettingsDialog(
             sourcePreference = sourceChoiceSelection(state),
             targetLanguage = state.targetLanguage,
@@ -926,12 +966,14 @@ private fun DualSubExperience(
                 showSettings = false
                 settingsJumpSection = null
                 onResetSettings()
+                if (!renderPlayer) onCloseSettings()
             },
             pageMemory = settingsPageMemory,
             jumpToSection = settingsJumpSection,
             onDismiss = {
                 showSettings = false
                 settingsJumpSection = null
+                if (!renderPlayer) onCloseSettings()
             },
         )
     }

@@ -66,6 +66,13 @@ internal fun EnglishOverviewScreen(
     onAudit: () -> Unit,
     onMaterial: (ListeningPack) -> Unit,
     onVocabulary: () -> Unit,
+    homeMode: Boolean = false,
+    immersionDays: List<com.kienhoang.dualsubreplay.data.ImmersionDay> = emptyList(),
+    onOpenVideo: () -> Unit = {},
+    onOpenVideoStats: () -> Unit = {},
+    onOpenTranslate: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onRecallBrowse: () -> Unit = onPractice,
 ) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("english_overview", android.content.Context.MODE_PRIVATE) }
@@ -76,14 +83,17 @@ internal fun EnglishOverviewScreen(
     LaunchedEffect(state) {
         data = withContext(Dispatchers.Default) { store.overview() }
     }
-    var dictionaryOpen by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.dictionary")
+    var dictionaryOpen by remember { mutableStateOf(false) }
+    val calendarDays = remember(data, immersionDays) { data?.calendarDays.orEmpty().withVideoActivity(immersionDays) }
+    val todayVideo = calendarDays.lastOrNull()
     val report = data
     val practical = remember(state) { store.practicalSnapshot() }
     Scaffold(topBar = {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("English · 学习总览", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             TextButton(onClick = onRefresh, enabled = !busy) { Text(if (busy) "同步中" else if (connected) "同步" else "连接") }
-            TextButton(onClick = onClose, modifier = Modifier.testTag("english_overview_close")) { Text("关闭") }
+            if (homeMode) TextButton(onClick = onOpenSettings, modifier = Modifier.testTag("home_settings")) { Text("设置") }
+            else TextButton(onClick = onClose, modifier = Modifier.testTag("english_overview_close")) { Text("关闭") }
         }
     }) { inset ->
         if (report == null) {
@@ -93,27 +103,43 @@ internal fun EnglishOverviewScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                OverviewCard("English · Vocabulary goals") {
-                    Text("英英词典、独立专题与离线学习", style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = { dictionaryOpen = true }, modifier = Modifier.fillMaxWidth().testTag("dictionary_goals_open")) {
-                        Text("Open vocabulary workspace")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    ModuleTile("词汇", "360 · 词典", (calendarDays.lastOrNull()?.vocabularyIds?.size ?: 0).toString() + " 今日", Modifier.weight(1f).testTag("dictionary_goals_open")) { dictionaryOpen = true }
+                    ModuleTile("听力复述", "台词 · 听辨", report.days.last().practicedIds.size.toString() + " 句", Modifier.weight(1f).testTag("home_recall")) { onRecallBrowse() }
+                    ModuleTile("复习", "错题 · 到期", (report.dueWeakness + report.dueRetests).toString() + " 待练", Modifier.weight(1f).testTag("home_review")) { onWeakness("全部", null) }
+                    ModuleTile("Replay", "视频 · 字幕", videoStudyTime(todayVideo?.videoMs ?: 0L), Modifier.weight(1f).testTag("home_video")) { onOpenVideo() }
+                }
+            }
+            item {
+                OverviewCard("学习日历") {
+                    ReplayPracticeCalendar(calendarDays)
+                }
+            }
+            item {
+                OverviewCard("选择学习内容") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = { dictionaryOpen = true }, modifier = Modifier.weight(1f)) { Text("词表 · 英英学习") }
+                        OutlinedButton(onClick = onRecallBrowse, modifier = Modifier.weight(1f)) { Text("听力 · 剧情台词") }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onVocabulary) { Text("生词复习") }
+                        TextButton(onClick = onRetest) { Text("隔天复查") }
+                        TextButton(onClick = { onWeakness("到期", null) }) { Text("弱点复习") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { onModule("vocabulary") }) { Text("实用词组") }
+                        TextButton(onClick = { onModule("listening") }) { Text("听懂意思") }
+                        TextButton(onClick = { onModule("reading") }) { Text("阅读") }
+                        TextButton(onClick = { onModule("speaking") }) { Text("口语") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onOpenTranslate) { Text("中英互译") }
+                        TextButton(onClick = onOpenVideoStats) { Text("视频时长统计") }
+                    }
+                    Text("听力复述以准确复现声音对应的台词为目标，不强制先理解意思。", style = MaterialTheme.typography.bodySmall)
                 }
             }
             item { BraveMilestoneCard() }
-            item {
-                OverviewCard("实用英语 · 学习模块") {
-                    Text("词汇优先，其次听力、阅读、口语；不设写作和拼写考核。", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ModuleTile("词汇与表达","单词 · 搭配 · 俚语", practical.content.words.size.toString() + " 词组 · " + practical.dueWords + " 待练",Modifier.weight(1f)) { onModule("vocabulary") }
-                        ModuleTile("听力理解","听懂 · 听辨 · 复述",report.days.last().practicedIds.size.toString() + " 句今日",Modifier.weight(1f)) { onModule("listening") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ModuleTile("阅读理解","电影 · 游戏 · 旅游",practical.content.readings.size.toString() + " 篇 · 今日 " + (practical.todayReviews["reading"] ?: 0),Modifier.weight(1f)) { onModule("reading") }
-                        ModuleTile("口语表达","Raw 邮箱 · AI 审核",practical.raw.size.toString() + " 篇 · 今日 " + practical.todayRaw,Modifier.weight(1f)) { onModule("speaking") }
-                    }
-                }
-            }
             item {
                 OverviewCard("今日训练 · " + report.today) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -132,7 +158,7 @@ internal fun EnglishOverviewScreen(
                         Text(goal.toString())
                         TextButton(enabled = goal < 50, onClick = { goal += 5; prefs.edit().putInt("daily_sentence_goal", goal).apply() }) { Text("+") }
                     }
-                    PlanRow("词汇与表达", practical.todayReviews["vocabulary"] ?: 0, 10, "练习", { onModule("vocabulary") })
+                    PlanRow("词汇", today.vocabularyIds.size, 10, "练习", { dictionaryOpen = true })
                     PlanRow("听力复述", today.practicedIds.size, goal, "练习", onPractice)
                     PlanRow("弱点复习", report.doneWeakness, report.doneWeakness + report.dueWeakness,
                         "复习", { onWeakness("到期", null) }, report.dueWeakness > 0)
@@ -188,9 +214,6 @@ internal fun EnglishOverviewScreen(
                         TextButton(onClick = { onModule("speaking") }, modifier = Modifier.weight(1f)) { Text("Raw " + report.rawNotes) }
                     }
                 }
-            }
-            item {
-                OverviewCard("练习日历") { ReplayPracticeCalendar(report.calendarDays) }
             }
             item {
                 OverviewCard("学习趋势") {
@@ -264,9 +287,9 @@ internal fun EnglishOverviewScreen(
 private fun ModuleTile(title: String, subtitle: String, status: String, modifier: Modifier, onClick: () -> Unit) {
     Card(modifier = modifier.clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall)
+        Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1)
             Text(status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
     }

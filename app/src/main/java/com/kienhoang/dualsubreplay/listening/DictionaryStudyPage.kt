@@ -291,7 +291,7 @@ internal fun DictionaryStudyPage(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(1 to "Again", 2 to "Hard", 3 to "Good").forEach { (grade, label) ->
                     OutlinedButton(modifier = Modifier.weight(1f), onClick = {
-                        store.recordDictionaryStudy(current.id, current.word, grade, "meaning")
+                        store.recordDictionaryStudy(current.id, current.word, grade, "meaning", mode)
                         advance()
                     }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) { Text(label) }
                 }

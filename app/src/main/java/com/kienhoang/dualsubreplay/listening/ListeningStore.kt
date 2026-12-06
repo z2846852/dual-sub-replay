@@ -412,7 +412,7 @@ internal class ListeningStore(
     }
 
     /** Meaning and speech recognition share the existing immutable outbox, but use distinct modes. */
-    @Synchronized fun recordDictionaryStudy(cardId: String, word: String, grade: Int, mode: String) {
+    @Synchronized fun recordDictionaryStudy(cardId: String, word: String, grade: Int, mode: String, studyMode: String = "learn") {
         require(grade in 1..4 && mode in setOf("meaning", "pronounce"))
         val itemId = dictionaryStudyItemId(cardId)
         val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
@@ -420,7 +420,7 @@ internal class ListeningStore(
             .put("item_id", itemId).put("skill", if (mode == "meaning") "vocabulary" else "speaking")
             .put("mode", mode).put("grade", grade).put("passed", grade >= 3)
             .put("self_assessed", mode == "meaning").put("source", "dictionary-study")
-            .put("dictionary_card_id", cardId).put("fsrs_version", Fsrs6.VERSION))
+            .put("dictionary_card_id", cardId).put("study_mode", studyMode).put("fsrs_version", Fsrs6.VERSION))
         changedRecall()
     }
 

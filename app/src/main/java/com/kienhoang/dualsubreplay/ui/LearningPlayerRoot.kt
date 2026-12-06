@@ -337,6 +337,7 @@ fun LearningPlayerRoot(viewModel: AppViewModel) {
     var restoreTranscriptAfterAutomaticOverlay by remember { mutableStateOf(false) }
     var settingsRequestId by remember { mutableLongStateOf(0L) }
     var navigationOpen by remember { mutableStateOf(false) }
+    var videoVisible by remember { mutableStateOf(false) }
 
     DisposableEffect(preferences) {
         val listener =
@@ -587,10 +588,11 @@ fun LearningPlayerRoot(viewModel: AppViewModel) {
                 externalSettingsRequestId = settingsRequestId,
                 fullscreenLearningOverlay = fullscreenLearningOverlay,
                 onNavigationVisibilityChange = { navigationOpen = it },
+                onVideoVisibilityChange = { videoVisible = it },
             )
 
             val videoOverlayShown =
-                !youtubeDialogVisible && !navigationOpen && state.onboardingCompleted &&
+                videoVisible && !youtubeDialogVisible && !navigationOpen && state.onboardingCompleted &&
                     state.guideCompleted && state.dailyGoalPromptCompleted &&
                     state.activeVideoId != null &&
                     effectiveMode == PlayerExperienceMode.SCROLL_FRIENDLY_OVERLAY

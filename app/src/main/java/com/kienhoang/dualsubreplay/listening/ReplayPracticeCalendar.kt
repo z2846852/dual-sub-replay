@@ -25,8 +25,8 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.ZoneId
 
-private val calendarLabels = listOf("听力复述", "弱点复习", "隔天复查", "口语 Raw")
-private val calendarColors = listOf("#68c9fc", "#f2c775", "#bb9aef", "#65d9a8")
+private val calendarLabels = listOf("词汇", "听力复述", "复习与专项", "视频分钟")
+private val calendarColors = listOf("#65d9a8", "#68c9fc", "#f2c775", "#bb9aef")
 
 @Composable
 internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
@@ -56,6 +56,8 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
         onReset = null,
         onRelease = { view ->
             view.onDaySelected = null
+            view.onRangeSelected = null
+            view.onCategorySelected = null
             view.destroy()
         },
         update = { view ->
@@ -66,11 +68,11 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
                 view.setCalendar("最近 366 天", categories, calendarData, intArrayOf(2, 5, 10),
                     selected = activeDate, focusLatest = selected == null,
                     options = JSONObject().put("start", days.first().date).put("end", days.last().date)
-                        .put("help", "四种颜色对应四类练习；颜色越深，当天记录越多。左右滑动，点日期看详情。"))
+                        .put("help", "绿：词汇条目；蓝：复述句数；橙：复习和专项；紫：英语视频分钟。颜色越深，记录越多。左右滑动，点日期看详情。"))
             } else view.selectDay(activeDate)
         },
     )
-    Text("按北京时间统计本地记录，不会触发同步。", style = MaterialTheme.typography.labelSmall)
+    Text("词汇、复述与复习按北京时间；视频沿用设备当地日期。只统计真实记录，不会触发同步。", style = MaterialTheme.typography.labelSmall)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.testTag("replay_practice_calendar_details")) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = {
@@ -90,6 +92,7 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
         if (tally.sum() == 0) Text("当天没有这四类练习记录", style = MaterialTheme.typography.bodySmall)
         else Text(calendarLabels.indices.joinToString("  ·  ") { i -> calendarLabels[i] + " " + tally[i] },
             style = MaterialTheme.typography.bodySmall)
+        if (visibleDay.videoMs > 0) Text("英语视频实际观看 " + videoStudyTime(visibleDay.videoMs), style = MaterialTheme.typography.labelSmall)
         visibleDay.accuracy?.let { rate ->
             Text("独立首次正确率 ${rate}% · ${visibleDay.independentChecks} 个样本", style = MaterialTheme.typography.labelSmall)
         }
