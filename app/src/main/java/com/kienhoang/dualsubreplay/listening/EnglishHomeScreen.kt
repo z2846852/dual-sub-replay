@@ -62,6 +62,7 @@ internal fun EnglishHomeScreen(
     onRetry: () -> Unit, onVocabulary: () -> Unit, onRecall: () -> Unit, onReview: () -> Unit,
     onDetails: () -> Unit, onVideo: () -> Unit, onVideoStats: () -> Unit,
     onSettings: () -> Unit, onTranslate: () -> Unit,
+    onCoreLesson: () -> Unit = onVocabulary,
 ) {
     val context = LocalContext.current.applicationContext
     val cache = remember(context) { EnglishHomeCalendarFile(context) }
@@ -105,6 +106,11 @@ internal fun EnglishHomeScreen(
                     HomeTile("听力复述", today?.practicedIds?.size?.let { "$it 句" } ?: "—", Modifier.weight(1f).testTag("home_recall"), onRecall)
                     HomeTile("复习", today?.calendarCounts()?.get(2)?.let { "$it 项" } ?: "—", Modifier.weight(1f).testTag("home_review"), onReview)
                     HomeTile("Replay", today?.let { videoStudyTime(it.videoMs) } ?: "—", Modifier.weight(1f).testTag("home_video"), onVideo)
+                }
+            }
+            item {
+                Button(onClick = onCoreLesson, modifier = Modifier.fillMaxWidth().testTag("home_core360_lesson")) {
+                    Text("360 高频词 · 开始 / 继续跟读")
                 }
             }
             item {

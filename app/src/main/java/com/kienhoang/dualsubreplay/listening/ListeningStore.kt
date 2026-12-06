@@ -419,6 +419,18 @@ internal class ListeningStore(
     }
 
     /** Meaning and speech recognition share the existing immutable outbox, but use distinct modes. */
+    @Synchronized fun recordCore360Practice(word: String) {
+        val now = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
+        val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
+        val id = "core360:" + word
+        if ((0 until events.length()).any { i ->
+            events.optJSONObject(i)?.let { it.optString("type") == "core360_follow" &&
+                it.optString("item_id") == id && OverviewStats.dateOf(it.optString("created_at")) == now } == true
+        }) return
+        events.put(event("core360_follow", word, "practical-vocabulary", id).put("item_id", id))
+        changedRecall()
+    }
+
     @Synchronized fun recordDictionaryStudy(cardId: String, word: String, grade: Int, mode: String, studyMode: String = "learn") {
         require(grade in 1..4 && mode in setOf("meaning", "pronounce"))
         val itemId = dictionaryStudyItemId(cardId)

@@ -89,7 +89,8 @@ internal object OverviewStats {
                     .map { it.optString("knowledge_id") }.filter { it.isNotBlank() }.toSet(),
                 rows.filter { it.optString("type") == "recall_retention" }.map { lineKey(it) }.toSet(),
                 rows.count { it.optString("type") == "raw_note" },
-                vocabularyIds = vocab.map(::itemKey).filter { it.isNotBlank() }.toSet(),
+                vocabularyIds = (vocab + rows.filter { it.optString("type") == "core360_follow" })
+                    .map(::itemKey).filter { it.isNotBlank() }.toSet(),
                 reviewActivityIds = review.filter { it.isNotBlank() }.toSet())
         }
     }

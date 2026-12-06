@@ -87,7 +87,15 @@ internal fun DictionaryWorkspaceDialog(
     store: ListeningStore,
     revision: Int,
     onClose: () -> Unit,
-) = DictionaryWorkspaceDialog(store, revision, initialWord = null, onClose = onClose)
+) = DictionaryWorkspaceDialog(store, revision, initialWord = null, startCoreLesson = false, onClose = onClose)
+
+@Composable
+internal fun DictionaryWorkspaceDialog(
+    store: ListeningStore,
+    revision: Int,
+    initialWord: String?,
+    onClose: () -> Unit,
+) = DictionaryWorkspaceDialog(store, revision, initialWord, false, onClose)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -95,6 +103,7 @@ internal fun DictionaryWorkspaceDialog(
     store: ListeningStore,
     revision: Int,
     initialWord: String?,
+    startCoreLesson: Boolean,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -150,10 +159,17 @@ internal fun DictionaryWorkspaceDialog(
         showGoals = false
     }
     fun openStudy(goal: String) {
-        val existing = pages.tabs.firstOrNull { it.goalId == goal && it.studyMode.isNotBlank() }
+        val existing = pages.tabs.firstOrNull { it.goalId == goal && it.studyMode.isNotBlank() && it.studyMode != "sentence-lesson" }
         savePages(if (existing != null) pages.select(existing.id) else pages.open(newWordTab(goal = goal).copy(studyMode = "learn")))
         showGoals = false
     }
+    fun openCoreLesson() {
+        val existing = pages.tabs.firstOrNull { it.goalId == CORE_360_GOAL && it.studyMode == "sentence-lesson" }
+        savePages(if (existing != null) pages.select(existing.id) else
+            pages.open(newWordTab(goal = CORE_360_GOAL).copy(studyMode = "sentence-lesson")))
+        showGoals = false
+    }
+    LaunchedEffect(startCoreLesson) { if (startCoreLesson) openCoreLesson() }
     fun closeTabs(ids: Set<String>, preferred: String = "") {
         savePages(pages.close(ids, preferred))
         if (pages.active == null) showGoals = true
@@ -232,6 +248,11 @@ internal fun DictionaryWorkspaceDialog(
                     Text("Coverage is dictionary availability, not learned vocabulary or test score.", style = MaterialTheme.typography.labelSmall)
                     TextButton(onClick = { showHidden = !showHidden }) { Text(if (showHidden) "Hide inactive goals" else "Show hidden goals (${hidden.size})") }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            Button(onClick = { openCoreLesson() }, modifier = Modifier.fillMaxWidth().testTag("core360_course_open")) {
+                                Text("360 高频词 · 开始 / 继续跟读")
+                            }
+                        }
                         if (originalError.isNotBlank()) item { Text(originalError,color=MaterialTheme.colorScheme.error) }
                         items(ordered.filter { showHidden || it !in hidden }, key = { it }) { id ->
                             val goal = goals.getValue(id)
@@ -245,7 +266,9 @@ internal fun DictionaryWorkspaceDialog(
                                         (goal.target?.let { " / $it target" } ?: "") + if (goal.pending) " · pending source" else "",
                                         style = MaterialTheme.typography.bodySmall)
                                     if (!goal.pending && goal.available > 0) {
-                                        Button(onClick = { openStudy(id) }, modifier = Modifier.fillMaxWidth()) { Text("Learn / Review") }
+                                        Button(onClick = { if (id == CORE_360_GOAL) openCoreLesson() else openStudy(id) }, modifier = Modifier.fillMaxWidth()) {
+                                            Text(if (id == CORE_360_GOAL) "跟读课程" else "Learn / Review")
+                                        }
                                     } else if (!isOriginalLtwfGoal(id) && goal.available > 0) {
                                         Button(onClick = { openStudy(id) }, modifier = Modifier.fillMaxWidth()) { Text("Learn available words") }
                                     }
@@ -273,7 +296,9 @@ internal fun DictionaryWorkspaceDialog(
                 } else {
                     val current = snapshot ?: DictionarySnapshot.Empty
                     androidx.compose.runtime.key(tab.id) {
-                        if (tab.studyMode.isNotBlank()) {
+                        if (tab.studyMode == "sentence-lesson") {
+                            Core360LessonPage(current, store, onLookup = { open(it) }, modifier = Modifier.weight(1f))
+                        } else if (tab.studyMode.isNotBlank()) {
                             DictionaryStudyPage(tab, current, original, store,
                                 onMode = { savePages(pages.update(tab.copy(studyMode = it))) },
                                 onLookup = { open(it, if (isOriginalLtwfGoal(tab.goalId)) tab.goalId else "") },
