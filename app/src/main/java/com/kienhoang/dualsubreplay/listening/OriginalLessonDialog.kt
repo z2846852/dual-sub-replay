@@ -59,7 +59,7 @@ private fun trustedOriginal(uri: Uri): Boolean =
         uri.userInfo == null && (uri.port == -1 || uri.port == 443)
 
 /** Personal offline resource cache. No original page or image is uploaded or bundled in the APK. */
-private class OriginalLessonCache(context: Context) {
+internal class OriginalLessonCache(context: Context) {
     private val dir = File(context.noBackupFilesDir, "ltwf-web-cache-v1").apply { mkdirs() }
     private fun mime(uri: Uri): String? = when (uri.path?.substringAfterLast('.', "")?.lowercase()) {
         "png" -> "image/png"
@@ -106,7 +106,7 @@ private class OriginalLessonCache(context: Context) {
                 }
                 if (bytes.isEmpty()) return@runCatching null
                 synchronized(cacheLock) {
-                    if (!file.exists() && (dir.listFiles()?.sumOf { it.length() } ?: 0L) + bytes.size <= 64L * 1024 * 1024) {
+                    if (!file.exists() && dir.usableSpace > 128L * 1024 * 1024) {
                         val temp = File.createTempFile("ltwf-", ".tmp", dir)
                         try { temp.writeBytes(bytes); temp.renameTo(file) } finally { temp.delete() }
                     }
@@ -114,6 +114,29 @@ private class OriginalLessonCache(context: Context) {
                 WebResourceResponse(type, if (type.startsWith("image/")) null else "UTF-8", bytes.inputStream())
             } finally { conn.disconnect() }
         }.getOrNull()
+    }
+    fun stored(uri: Uri): Boolean {
+        if (!trustedOriginal(uri) || mime(uri) == null) return false
+        val key = MessageDigest.getInstance("SHA-256").digest(uri.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+        return File(dir, key).let { it.isFile && it.length() in 1..2_000_000L }
+    }
+    /** Fetch the actual page and statically referenced same-origin images, scripts and styles. */
+    fun downloadGroup(group: String): Boolean {
+        val page = URL(LTWF_SITE + "Lesson-" + group + ".html")
+        val address = Uri.parse(page.toString())
+        val html = load(address)?.data?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: return false
+        val refs = Regex("""(?i)(?:src|href)\s*=\s*["']([^"']+)["']""").findAll(html)
+            .mapNotNull { m -> runCatching { Uri.parse(URL(page, m.groupValues[1]).toString()) }.getOrNull() }
+            .filter { trustedOriginal(it) && mime(it)?.let { type -> type.startsWith("image/") || type in setOf("text/css", "application/javascript") } == true }
+            .distinct().toList()
+        var complete = stored(address)
+        for (uri in refs) {
+            if (Thread.currentThread().isInterrupted) return false
+            if (!stored(uri)) load(uri)?.data?.close()
+            if (!stored(uri)) complete = false
+        }
+        return complete
     }
     companion object { private val cacheLock = Any() }
 }

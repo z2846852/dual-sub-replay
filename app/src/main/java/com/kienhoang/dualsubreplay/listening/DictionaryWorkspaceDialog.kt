@@ -127,6 +127,7 @@ internal fun DictionaryWorkspaceDialog(
     var order by remember { mutableStateOf(prefs.getString("goal_order", "").orEmpty().split("|").filter { it.isNotBlank() }) }
     var hidden by remember { mutableStateOf(prefs.getStringSet("hidden_goals", emptySet()).orEmpty().toSet()) }
     var showHidden by remember { mutableStateOf(false) }
+    var offlineGoal by remember { mutableStateOf<String?>(null) }
     var showGoals by remember { mutableStateOf(prefs.getBoolean("show_goals", pages.active == null) || pages.active == null) }
     // Tabs and active id are already durable; remember whether the Goals or active tab was showing.
     androidx.compose.runtime.SideEffect { prefs.edit().putBoolean("show_goals", showGoals).apply() }
@@ -176,6 +177,11 @@ internal fun DictionaryWorkspaceDialog(
             .onFailure { loadError = true }
     }
     LaunchedEffect(pages.tabs.size) { if (pages.tabs.isNotEmpty()) scroll.animateScrollTo(scroll.maxValue) }
+    offlineGoal?.let { id ->
+        val snapshot = data ?: DictionarySnapshot.Empty
+        val cards = remember(id, snapshot, original) { dictionaryStudyCards(id, snapshot, original) }
+        DictionaryOfflineDialog(id, cards, snapshot, original) { offlineGoal = null }
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -243,6 +249,7 @@ internal fun DictionaryWorkspaceDialog(
                                     } else if (!isOriginalLtwfGoal(id) && goal.available > 0) {
                                         Button(onClick = { openStudy(id) }, modifier = Modifier.fillMaxWidth()) { Text("Learn available words") }
                                     }
+                                    if (goal.available > 0) TextButton(onClick = { offlineGoal = id }) { Text("Download offline resources") }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (isOriginalLtwfGoal(id)) {
                                             if (goal.pending) TextButton(enabled = !originalBusy,onClick = { installOriginal() }) {

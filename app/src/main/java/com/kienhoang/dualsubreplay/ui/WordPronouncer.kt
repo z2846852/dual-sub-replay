@@ -10,6 +10,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kienhoang.dualsubreplay.R
+import com.kienhoang.dualsubreplay.listening.ListeningNaturalVoice
+import com.kienhoang.dualsubreplay.translation.googleSpeechLanguage
 import com.kienhoang.dualsubreplay.translation.GOOGLE_SPEECH_ADDRESS_KEY
 import com.kienhoang.dualsubreplay.translation.GoogleWebSpeech
 import com.kienhoang.dualsubreplay.translation.TRANSLATION_ENGINE_PREFERENCE
@@ -40,6 +42,7 @@ internal class WordPronouncer(
     private val resources = context.resources
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val cache = PronunciationCache(File(application.cacheDir, "pronunciation"))
+    private val englishVoice = ListeningNaturalVoice(application)
     private val googleSpeech = GoogleWebSpeech(application.googleAddressMemory(GOOGLE_SPEECH_ADDRESS_KEY))
     private var speech: Job? = null
 
@@ -62,7 +65,7 @@ internal class WordPronouncer(
     fun speak(word: String, language: String, onFinished: ((Boolean) -> Unit)?) {
         if (disposed || word.isBlank()) { onFinished?.invoke(false); return }
         stop()
-        if (cache.lookup(word, language) == null) message = resources.getString(R.string.practice_preparing_pronunciation)
+        if (cache.lookup(word, language) == null && (googleSpeechLanguage(language) != "en" || englishVoice.cached(word.trim()) == null)) message = resources.getString(R.string.practice_preparing_pronunciation)
         speaking = pronunciationKey(word, language)
         speech =
             scope.launch {
@@ -129,13 +132,20 @@ internal class WordPronouncer(
             words
                 .map(String::trim)
                 .distinct()
-                .filter { speaksWithGoogle(it, language, engine) && !cache.holds(it, language) }
+                .filter { speaksWithGoogle(it, language, engine) && !cache.holds(it, language) &&
+                    (googleSpeechLanguage(language) != "en" || englishVoice.cached(it) == null) }
                 .take(MAX_PREPARED_WORDS)
         if (wanted.isEmpty()) return
         preparing =
             scope.launch {
                 for (word in wanted) {
                     if (cache.holds(word, language)) continue
+                    if (googleSpeechLanguage(language) == "en") {
+                        val done = CompletableDeferred<Unit>()
+                        preparingWord = pronunciationKey(word, language) to done
+                        try { englishVoice.cachedOrDownload(word.trim()) } finally { preparingWord = null; done.complete(Unit) }
+                        continue
+                    }
                     val done = CompletableDeferred<Unit>()
                     preparingWord = pronunciationKey(word, language) to done
                     val file = cache.prepare(word, language, extension = "mp3")
@@ -163,10 +173,19 @@ internal class WordPronouncer(
         language: String,
     ): PronunciationResult {
         val volume = readPronunciationVolume(application)
+        val english = googleSpeechLanguage(language) == "en"
+        if (english) englishVoice.cached(word.trim())?.let { audio ->
+            if (withTimeoutOrNull(60_000) { playSpeechFile(audio, volume) } == true) return PronunciationResult.SPOKEN
+        }
         cache.lookup(word, language)?.let { audio ->
             if (withTimeoutOrNull(15_000) { playSpeechFile(audio, volume) } == true) return PronunciationResult.SPOKEN
         }
-        if (!readPhoneVoice(application) && speaksWithGoogle(word, language, translationEngine())) {
+        if (english && !readPhoneVoice(application) && speaksWithGoogle(word, language, translationEngine())) {
+            englishVoice.cachedOrDownload(word.trim())?.let { audio ->
+                if (withTimeoutOrNull(60_000) { playSpeechFile(audio, volume) } == true) return PronunciationResult.SPOKEN
+            }
+        }
+        if (!english && !readPhoneVoice(application) && speaksWithGoogle(word, language, translationEngine())) {
             val online = cache.prepare(word, language, extension = "mp3")
             if (googleSpeech.record(word, language, online)) {
                 cache.markReady(word, language)

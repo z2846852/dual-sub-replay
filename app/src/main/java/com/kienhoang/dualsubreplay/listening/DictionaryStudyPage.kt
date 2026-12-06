@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kienhoang.dualsubreplay.ui.rememberWordPronouncer
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -27,7 +28,7 @@ internal data class DictionaryStudyCard(
 )
 internal fun dictionaryStudyCards(goal: String, snapshot: DictionarySnapshot, original: LtwfOriginal): List<DictionaryStudyCard> {
     if (isOriginalLtwfGoal(goal)) return original.records(goal).map {
-        DictionaryStudyCard("original:" + it.id, it.title, it.displayText, emptyList(),
+        DictionaryStudyCard("original:" + it.id, it.title, it.displayText, ltwfStudyExamples(it.text),
             it.lesson?.let { n -> "Lesson " + n + " · " + it.id.removePrefix("ltwf-l-") } ?: "Original index")
     }
     return snapshot.goals.firstOrNull { it.id == goal }?.members.orEmpty().mapNotNull { word ->
@@ -100,9 +101,27 @@ internal fun DictionaryStudyPage(
     var revealed by remember(card?.id, mode) { mutableStateOf(false) }
     var selected by remember(card?.id, mode) { mutableStateOf("") }
     val voice = rememberWordPronouncer()
+    val audioScope = rememberCoroutineScope()
+    var reading by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var offlinePanel by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
-    fun say(text: String) { voice.speak(text, "en") }
+    fun say(text: String) {
+        reading?.cancel()
+        voice.speak(text, "en")
+    }
+    fun sayFull(text: String) {
+        reading?.cancel()
+        voice.stop()
+        reading = audioScope.launch {
+            for (part in dictionaryAudioChunks(text)) {
+                val completed = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                voice.speak(part, "en") { completed.complete(it) }
+                if (!completed.await()) break
+            }
+        }
+    }
     fun advance(step: Int = 1) {
+        reading?.cancel()
         voice.stop()
         pendingSpeech = null
         speechMessage = ""
@@ -171,16 +190,18 @@ internal fun DictionaryStudyPage(
             }
         }
     }
-    LaunchedEffect(card?.id, mode, auto, finished, showOriginal, autoFollow) {
+    LaunchedEffect(card?.id, mode, auto, finished, showOriginal, autoFollow, offlinePanel) {
+        reading?.cancel()
         voice.stop()
         pendingSpeech = null
         scroll.scrollTo(0)
-        if (!finished && !showOriginal) {
+        if (!finished && !showOriginal && !offlinePanel) {
             if (mode == "speaking" && autoFollow) card?.let { startFollow(it) }
             else if (auto && mode != "speaking") card?.let { say(it.word) }
         }
     }
     if (showOriginal) OriginalLessonDialog(originalGroup) { showOriginal = false }
+    if (offlinePanel) DictionaryOfflineDialog(tab.goalId, cards, snapshot, original) { offlinePanel = false }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             listOf("learn" to "Learn", "review" to "Review", "listening" to "Listen", "speaking" to "Speak").forEach { (id, label) ->
@@ -194,6 +215,9 @@ internal fun DictionaryStudyPage(
             Text("Auto audio", style = MaterialTheme.typography.labelSmall)
             Switch(checked = auto, onCheckedChange = { auto = it; storage.saveAuto(it) })
         }
+        TextButton(onClick = {
+            reading?.cancel(); voice.stop(); autoFollow = false; pendingSpeech = null; offlinePanel = true
+        }, enabled = cards.isNotEmpty()) { Text("Offline resources · Download / verify") }
         if (cards.isEmpty()) {
             Text("No local course cards. Download the original or sync English first.")
             return@Column
@@ -234,15 +258,14 @@ internal fun DictionaryStudyPage(
                         Text(if (mode == "speaking") "Play reference & show meaning" else "Show meaning")
                     } else {
                         fun selectWord(word: String) { if (pendingSpeech == null) { selected = word; say(word) } }
-                        if (tab.goalId == LTWF_COURSE && current.detail.startsWith("Lesson ") &&
-                            (current.id.startsWith("original:ltwf-l-1-") || current.id.startsWith("original:ltwf-l-2-"))) {
+                        if (tab.goalId == LTWF_COURSE && current.detail.startsWith("Lesson ")) {
                             OriginalWordIllustrations(current.id)
                         }
                         DictionaryLinkedText(current.meaning, ::selectWord)
-                        TextButton(enabled = pendingSpeech == null, onClick = { say(current.meaning.take(400)) }) { Text("Read meaning") }
-                        current.examples.take(5).forEach { example ->
+                        TextButton(enabled = pendingSpeech == null, onClick = { sayFull(current.meaning) }) { Text("Read meaning") }
+                        current.examples.forEach { example ->
                             DictionaryLinkedText(example, ::selectWord)
-                            TextButton(enabled = pendingSpeech == null, onClick = { say(example) }) { Text("Play example") }
+                            TextButton(enabled = pendingSpeech == null, onClick = { sayFull(example) }) { Text("Play example") }
                         }
                         if (selected.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(selected, Modifier.weight(1f))

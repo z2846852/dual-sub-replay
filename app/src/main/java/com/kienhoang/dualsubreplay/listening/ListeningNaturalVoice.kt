@@ -3,7 +3,9 @@ package com.kienhoang.dualsubreplay.listening
 import android.content.Context
 import com.kienhoang.dualsubreplay.translation.GoogleWebSpeech
 import com.kienhoang.dualsubreplay.translation.MAX_GOOGLE_SPEECH_CHARS
+import com.kienhoang.dualsubreplay.translation.looksLikeMp3
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,8 +31,22 @@ internal class ListeningNaturalVoice(context: Context) {
     fun cached(text: String): File? {
         if (text.isBlank()) return null
         val file = File(folder, filename(text))
-        return file.takeIf { it.isFile && it.length() > 0L }
+        return file.takeIf(::validMp3)
     }
+
+    private fun validMp3(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() < 3) return@runCatching false
+        file.inputStream().use { input ->
+            val header = ByteArray(3)
+            var offset = 0
+            while (offset < header.size) {
+                val n = input.read(header, offset, header.size - offset)
+                if (n <= 0) return@use false
+                offset += n
+            }
+            looksLikeMp3(header)
+        }
+    }.getOrDefault(false)
 
     private fun filename(text: String): String =
         MessageDigest.getInstance("SHA-256")
@@ -41,7 +57,7 @@ internal class ListeningNaturalVoice(context: Context) {
         withContext(Dispatchers.IO) {
         if (text.isBlank() || text.length > MAX_GOOGLE_SPEECH_CHARS) return@withContext null
         val target = File(folder, filename(text))
-        if (target.isFile && target.length() > 0) {
+        if (validMp3(target)) {
             target.setLastModified(System.currentTimeMillis())
             return@withContext target
         }
@@ -51,10 +67,13 @@ internal class ListeningNaturalVoice(context: Context) {
         val temp = File(folder, target.nameWithoutExtension + ".part")
         val ok = try {
             google.record(text, "en", temp)
+        } catch (cancelled: CancellationException) {
+            temp.delete()
+            throw cancelled
         } catch (_: Exception) {
             false
         }
-        if (!ok || temp.length() == 0L) {
+        if (!ok || !validMp3(temp)) {
             temp.delete()
             return@withContext null
         }
