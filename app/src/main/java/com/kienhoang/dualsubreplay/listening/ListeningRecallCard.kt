@@ -68,6 +68,16 @@ import com.kienhoang.dualsubreplay.ui.translateWithChoice
 import java.io.File
 import com.kienhoang.dualsubreplay.R
 
+internal const val RECALL_CORRECT_FEEDBACK_MS = 650L
+
+@Composable
+internal fun recallAnswerColors(matched: Boolean, matchedStroke: Color = MaterialTheme.colorScheme.tertiary) = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = if (matched) matchedStroke else MaterialTheme.colorScheme.primary,
+    unfocusedBorderColor = if (matched) matchedStroke else MaterialTheme.colorScheme.outline,
+    focusedContainerColor = if (matched) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent,
+    unfocusedContainerColor = if (matched) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent,
+)
+
 /**
  * The learner controls when hints are exposed. The native text field keeps long-press word
  * selection and the keyboard's microphone; this does not measure phonetic pronunciation.
@@ -188,7 +198,7 @@ internal fun ListeningRecallCard(
     }
     LaunchedEffect(advancePending, autoNext, line.id) {
         if (advancePending && (autoNext || isSitcom)) {
-            delay(650)
+            delay(RECALL_CORRECT_FEEDBACK_MS)
             advancePending = false
             onSaveDraft(answer)
             onAutoAdvance()
@@ -262,17 +272,7 @@ internal fun ListeningRecallCard(
                 placeholder = { Text(stringResource(R.string.listening_recall_placeholder)) },
                 minLines = 1,
                 maxLines = 3,
-                colors =
-                    OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor =
-                            if (verifiedPass) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor =
-                            if (verifiedPass) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
-                        focusedContainerColor =
-                            if (verifiedPass) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent,
-                        unfocusedContainerColor =
-                            if (verifiedPass) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent,
-                    ),
+                colors = recallAnswerColors(verifiedPass),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
                 trailingIcon = {

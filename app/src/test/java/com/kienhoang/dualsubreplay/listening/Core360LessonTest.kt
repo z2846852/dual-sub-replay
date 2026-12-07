@@ -23,31 +23,48 @@ class Core360LessonTest {
         }
     }
 
-    @Test fun checkRequiresListeningAndRecallBeforeMeaningAndDoesNotRewardRevealOrRetry() {
-        val question = checkNotNull(dictionaryDrillQuestion(DictionarySnapshot.Empty, "help", "To make things easier.", null))
+    @Test fun matchingInputUnlocksFourChoicesWithoutAdvancing() {
+        val q = checkNotNull(dictionaryDrillQuestion(DictionarySnapshot.Empty, "help", "To make things easier.", null))
         val untouched = WordDrillState()
-        assertEquals(untouched, untouched.choose(question, question.meaning))
-        assertFalse(untouched.canAdvance)
-        val listened = untouched.copy(listened = true)
-        assertFalse(listened.canChoose)
-        val recalled = listened.copy(recalled = true)
-        val correct = recalled.choose(question, question.meaning)
-        assertTrue(correct.canAdvance)
+        assertEquals(untouched, untouched.choose(q, q.meaning))
+        assertEquals(untouched, untouched.input(q, "he"))
+        val matched = untouched.input(q, "  Help.  ")
+        assertTrue(matched.recalled)
+        assertTrue(matched.canChoose)
+        assertFalse(matched.advanceAutomatically)
+        assertFalse(matched.canAdvance)
+        val correct = matched.choose(q, q.meaning)
+        assertTrue(correct.advanceAutomatically)
         assertTrue(correct.passed)
-        val distractor = question.options.first { it != question.meaning }
-        val retried = recalled.choose(question, distractor)
-        assertFalse(retried.canAdvance)
-        assertFalse(retried.choose(question, question.meaning).passed)
-        assertTrue(recalled.copy(revealed = true).canAdvance)
-        assertFalse(recalled.copy(revealed = true).choose(question, question.meaning).passed)
+        assertEquals(correct, correct.choose(q, q.options.first { it != q.meaning }))
     }
 
-    @Test fun speechCheckMatchesWordRatherThanSubstringOrEntireUnrelatedPhrase() {
-        assertTrue(wordDrillMatch("help", " Help! "))
-        assertTrue(wordDrillMatch("don't", "don’t"))
+    @Test fun wrongMeaningWaitsAndRevealNeverAutoAdvances() {
+        val q = checkNotNull(dictionaryDrillQuestion(DictionarySnapshot.Empty, "help", "To make things easier.", null))
+        val matched = WordDrillState().input(q, "help")
+        val distractor = q.options.first { it != q.meaning }
+        val wrong = matched.choose(q, distractor)
+        assertFalse(wrong.advanceAutomatically)
+        assertTrue(wrong.canChoose)
+        assertTrue(wrong.choose(q, q.meaning).advanceAutomatically)
+        assertFalse(wrong.choose(q, q.meaning).passed)
+        val revealed = matched.copy(revealed = true)
+        assertTrue(revealed.canAdvance)
+        assertFalse(revealed.advanceAutomatically)
+        assertEquals(revealed, revealed.choose(q, q.meaning))
+    }
+
+    @Test fun acceptsCapitalizationPunctuationAndWholeKeywordButNotSubstringsOrHomophones() {
+        assertTrue(wordDrillMatch("help", " Help. "))
+        assertTrue(wordDrillMatch("help", "h, e.l p"))
+        assertTrue(wordDrillMatch("help", "Please, help me."))
+        assertTrue(wordDrillMatch("don't", "DON’T"))
+        assertTrue(wordDrillMatch("don't", "Please, don’t go."))
         assertFalse(wordDrillMatch("help", "helping"))
-        assertFalse(wordDrillMatch("help", "help me"))
-        assertFalse(wordDrillMatch("help", ""))
+        assertFalse(wordDrillMatch("help", "unhelpful"))
+        assertFalse(wordDrillMatch("know", "no"))
+        assertFalse(wordDrillMatch("hear", "here"))
+        assertFalse(wordDrillMatch("help", " . ,  "))
     }
 
     @Test fun followAlongCountsAsActivityNotAsReview() {

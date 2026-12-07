@@ -109,6 +109,11 @@ internal object ListeningRecallCheck {
             }.flatMap(::expand)
             .toList()
 
+    /** Dictionary spelling uses the same token boundaries without expanding contractions. */
+    fun spellingParts(text: String): List<String> = wordPattern
+        .findAll(Normalizer.normalize(text, Normalizer.Form.NFKC))
+        .map { it.value.lowercase(Locale.ROOT).replace(apostrophes, "'") }.toList()
+
     /** Same canonical tokens as grading, including contractions and number spelling. */
     fun answerKey(text: String): String = words(text).joinToString(" ") { it.key }
 
