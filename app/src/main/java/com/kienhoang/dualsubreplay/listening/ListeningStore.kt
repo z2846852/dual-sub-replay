@@ -431,14 +431,14 @@ internal class ListeningStore(
         changedRecall()
     }
 
-    @Synchronized fun recordDictionaryStudy(cardId: String, word: String, grade: Int, mode: String, studyMode: String = "learn") {
+    @Synchronized fun recordDictionaryStudy(cardId: String, word: String, grade: Int, mode: String, studyMode: String = "learn", selfAssessed: Boolean = mode == "meaning") {
         require(grade in 1..4 && mode in setOf("meaning", "pronounce"))
         val itemId = dictionaryStudyItemId(cardId)
         val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
         events.put(event("practical_review", word, "practical-vocabulary", itemId)
             .put("item_id", itemId).put("skill", if (mode == "meaning") "vocabulary" else "speaking")
             .put("mode", mode).put("grade", grade).put("passed", grade >= 3)
-            .put("self_assessed", mode == "meaning").put("source", "dictionary-study")
+            .put("self_assessed", selfAssessed).put("source", "dictionary-study")
             .put("dictionary_card_id", cardId).put("study_mode", studyMode).put("fsrs_version", Fsrs6.VERSION))
         changedRecall()
     }

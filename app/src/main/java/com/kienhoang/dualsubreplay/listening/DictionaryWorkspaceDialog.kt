@@ -149,9 +149,9 @@ internal fun DictionaryWorkspaceDialog(
         savePages(pages.open(tab.copy(practice = question)))
         showGoals = false
     }
-    fun openStudy(goal: String) {
+    fun openStudy(goal: String, mode: String = "learn") {
         val existing = pages.tabs.firstOrNull { it.goalId == goal && it.studyMode.isNotBlank() && it.studyMode != "sentence-lesson" }
-        savePages(if (existing != null) pages.select(existing.id) else pages.open(newWordTab(goal = goal).copy(studyMode = "learn")))
+        savePages(if (existing != null) pages.update(existing.copy(studyMode = mode)).select(existing.id) else pages.open(newWordTab(goal = goal).copy(studyMode = mode)))
         showGoals = false
     }
     var coreLessonOpen by remember { mutableStateOf(false) }
@@ -241,6 +241,8 @@ internal fun DictionaryWorkspaceDialog(
                             Button(onClick = ::openCoreLesson, modifier = Modifier.fillMaxWidth().testTag("core360_course_open")) {
                                 Text("360 高频词 · 开始 / 继续训练")
                             }
+                            OutlinedButton(onClick = { openStudy(CORE_360_GOAL, "review") },
+                                modifier = Modifier.fillMaxWidth().testTag("core360_review_open")) { Text("360 词 · 记忆曲线复习") }
                         }
                         if (originalError.isNotBlank()) item { Text(originalError,color=MaterialTheme.colorScheme.error) }
                         items(ordered.filter { showHidden || it !in hidden }, key = { it }) { id ->
@@ -306,7 +308,12 @@ internal fun DictionaryWorkspaceDialog(
             }
         }
     }
-    if (coreLessonOpen) Core360LessonDialog(store, data) { coreLessonOpen = false }
+    if (coreLessonOpen) Core360LessonDialog(store, data) {
+        coreLessonOpen = false
+        // The nested lookup workspace may have opened or closed tabs while the course was visible.
+        pages = decodeTabs(prefs.getString("tabs", "").orEmpty())
+        showGoals = prefs.getBoolean("show_goals", pages.active == null) || pages.active == null
+    }
 }
 
 @Composable

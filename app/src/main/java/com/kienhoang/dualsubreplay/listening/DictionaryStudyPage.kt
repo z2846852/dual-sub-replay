@@ -61,6 +61,8 @@ private class DictionaryStudyMemory(context: Context) {
     fun saveCursor(goal: String, id: String) { prefs.edit().putString("cursor:" + goal, id).apply() }
     fun auto() = prefs.getBoolean("auto", true)
     fun saveAuto(value: Boolean) { prefs.edit().putBoolean("auto", value).apply() }
+    fun reviewDraft(id: String): String? = prefs.getString("core360-review:" + id, null)
+    fun saveReviewDraft(id: String, raw: String?) { prefs.edit().putString("core360-review:" + id, raw).apply() }
 }
 
 @Composable
@@ -90,6 +92,23 @@ internal fun DictionaryStudyPage(
     val due = dictionaryDueCards(cards, memories, System.currentTimeMillis())
     var index by remember(cards, mode) { mutableIntStateOf(dictionaryResumeIndex(cards, storage.cursor(tab.goalId), memories)) }
     var queue by remember(cards, mode) { mutableStateOf(due.map { it.id }) }
+    LaunchedEffect(cards, mode) {
+        if (mode == "review" && tab.goalId == CORE_360_GOAL) {
+            queue = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                fun currentMemories() = PracticalStats.progress(store.reviewableEvents())
+                    .filter { it.mode == "meaning" }.associateBy { it.id }
+                val existing = currentMemories()
+                val known = cards.filter { dictionaryStudyItemId(it.id) in existing }.map { it.id }.toSet()
+                val seeds = core360ReviewSeeds(context, cards, known, System.currentTimeMillis())
+                store.migrateDictionaryStudyMemory(seeds)
+                val refreshed = currentMemories()
+                val scheduled = cards.mapNotNull { c ->
+                    refreshed[dictionaryStudyItemId(c.id)]?.memory?.let { c.id to it }
+                }.toMap()
+                dictionaryDueCards(cards, scheduled, System.currentTimeMillis()).map { it.id }
+            }
+        }
+    }
     var finished by remember(cards, mode) { mutableStateOf(false) }
     var showOriginal by remember { mutableStateOf(false) }
     var originalGroup by remember { mutableStateOf<String?>(null) }
@@ -236,6 +255,39 @@ internal fun DictionaryStudyPage(
         Text(if (mode == "review") "${queue.size} remaining" else "$position / ${cards.size}" +
             if (current.detail.isNotBlank()) " · " + current.detail else "", style = MaterialTheme.typography.labelMedium)
         LinearProgressIndicator(progress = { position.toFloat() / cards.size }, modifier = Modifier.fillMaxWidth())
+        val coreReview = mode == "review" && tab.goalId == CORE_360_GOAL
+        if (coreReview) {
+            val raw = remember(current.id, mode) { storage.reviewDraft(current.id) }
+            val question = remember(current, snapshot, raw) {
+                WordDrillAttempt.restoreQuestion(raw, current.word)
+                    ?: dictionaryDrillQuestion(snapshot, current.word, current.meaning, current.examples.firstOrNull())
+            }
+            if (question != null) {
+                key(current.id) {
+                    var answer by remember(question) { mutableStateOf(WordDrillAttempt.decode(raw, question)) }
+                    WordListeningMeaningDrill(question, Modifier.weight(1f),
+                        definitionFor = { drillDefinition(snapshot, it) },
+                        savedAttempt = answer,
+                        onAttemptChanged = {
+                            answer = it
+                            storage.saveReviewDraft(current.id, it.encode(question))
+                        },
+                        onLookupWord = onLookup,
+                        onNext = {
+                            val grade = when {
+                                answer.state.revealed -> 1
+                                answer.state.selected == null -> 1
+                                answer.state.wrong.isNotEmpty() -> 2
+                                else -> 3
+                            }
+                            store.recordDictionaryStudy(current.id, current.word, grade, "meaning", "review", selfAssessed = false)
+                            storage.saveReviewDraft(current.id, null)
+                            advance()
+                        })
+                }
+                return@Column
+            }
+        }
         if (mode == "listening" && !isOriginalLtwfGoal(tab.goalId)) {
             val question = remember(current, snapshot) {
                 dictionaryDrillQuestion(snapshot, current.word, current.meaning, current.examples.firstOrNull())

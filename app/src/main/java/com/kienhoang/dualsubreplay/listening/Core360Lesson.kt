@@ -219,7 +219,12 @@ private fun Core360LessonPage(
         records[word] = q to answer
         legacyPassed = legacyPassed - word
         prefs.edit().putString("cursor", cursor).putStringSet("checked_v2", legacyPassed)
-            .putString(attemptKey(word), answer.encode(q)).apply()
+            .putString(attemptKey(word), answer.encode(q)).apply {
+                if (completed(word)) {
+                    if (!previouslyCompleted || !prefs.contains("completed_at:" + word))
+                        putLong("completed_at:" + word, System.currentTimeMillis())
+                } else remove("completed_at:" + word)
+            }.apply()
         if (!previouslyCompleted && completed(word)) scope.launch(Dispatchers.IO) { store.recordCore360Practice(word) }
     }
     val green = roster.count { status(it) == Core360Status.GREEN }
@@ -260,6 +265,28 @@ private fun Core360LessonPage(
         else if (lines.size < 360) Text("离线可练 ${lines.size}/360 词；未同步词仍保留固定位置。",
             style = MaterialTheme.typography.labelSmall)
     }
+}
+
+/** Only seed missing review schedules. This does not create a review attempt or mutate initial training. */
+internal fun core360ReviewSeeds(context: Context, cards: List<DictionaryStudyCard>, existing: Set<String>, now: Long):
+    Map<String, Pair<String, Fsrs6.Memory>> {
+    val prefs = context.getSharedPreferences("core360_sentence_lesson", Context.MODE_PRIVATE)
+    val legacy = prefs.getStringSet("checked_v2", emptySet()).orEmpty()
+    return cards.mapNotNull { card ->
+        if (card.id in existing) return@mapNotNull null
+        val raw = prefs.getString("answer_v1:" + card.word, null)
+        val q = WordDrillAttempt.restoreQuestion(raw, card.word)
+        val state = q?.let { WordDrillAttempt.decode(raw, it).state }
+        val status = core360Status(state, card.word in legacy)
+        val grade = when (status) {
+            Core360Status.GREEN -> 3
+            Core360Status.YELLOW -> 2
+            else -> return@mapNotNull null
+        }
+        val at = prefs.getLong("completed_at:" + card.word, now).coerceIn(1L, now)
+        val day = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.of("Asia/Shanghai")).toLocalDate().toString()
+        card.id to (card.word to Fsrs6.review(null, grade, at, day))
+    }.toMap()
 }
 
 @Composable
