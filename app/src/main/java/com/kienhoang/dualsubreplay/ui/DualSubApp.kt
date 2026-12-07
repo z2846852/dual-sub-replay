@@ -1,5 +1,8 @@
 package com.kienhoang.dualsubreplay.ui
 
+import com.kienhoang.dualsubreplay.listening.ReplayFeature
+import com.kienhoang.dualsubreplay.listening.ReplayFeatureUsage
+import com.kienhoang.dualsubreplay.listening.ReplayFeatureUsageDialog
 import android.content.res.Configuration
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -133,6 +136,8 @@ fun DualSubApp(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val savedWords by viewModel.vocabulary.words.collectAsStateWithLifecycle()
     val listeningContext = LocalContext.current.applicationContext
+    val featureUsageScope = rememberCoroutineScope()
+    var featureUsageOpen by remember { mutableStateOf(false) }
     var loadedStore by remember(viewModel) { mutableStateOf<ListeningStore?>(null) }
     var storeError by remember { mutableStateOf(false) }
     var loadRetry by remember { mutableIntStateOf(0) }
@@ -207,7 +212,10 @@ fun DualSubApp(
     DisposableEffect(lifecycle, viewModel) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_START -> viewModel.setAppVisible(true)
+                androidx.lifecycle.Lifecycle.Event.ON_START -> {
+                    viewModel.setAppVisible(true)
+                    featureUsageScope.launch { ReplayFeatureUsage.onOpen(listeningContext) }
+                }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                     webController.pause()
                     viewModel.setAppVisible(false)
@@ -418,16 +426,38 @@ fun DualSubApp(
             com.kienhoang.dualsubreplay.listening.EnglishHomeScreen(
                 store = listeningStore, immersionDays = immersionDays, storeError = storeError,
                 onRetry = { loadRetry++ },
-                onVocabulary = { resumePage = "dictionary" },
-                onCoreLesson = { resumePage = "core360" },
-                onRecall = { listeningFromShortcut = false; listeningFromOverview = false; resumePage = "listening" },
-                onReview = { listeningFromShortcut = false; listeningFromOverview = true; resumePage = "review" },
+                onVocabulary = {
+                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.DICTIONARY)
+                    resumePage = "dictionary"
+                },
+                onCoreLesson = {
+                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.CORE_WORDS)
+                    resumePage = "core360"
+                },
+                onRecall = {
+                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.RECALL)
+                    listeningFromShortcut = false; listeningFromOverview = false; resumePage = "listening"
+                },
+                onReview = {
+                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.REVIEW)
+                    listeningFromShortcut = false; listeningFromOverview = true; resumePage = "review"
+                },
                 onDetails = { listeningFromShortcut = false; listeningFromOverview = true; resumePage = "listening" },
-                onVideo = { openVideoPage() },
+                onVideo = {
+                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.VIDEO)
+                    openVideoPage()
+                },
                 onVideoStats = { resumePage = "progress" },
                 onSettings = { resumePage = "settings" },
-                onTranslate = { resumePage = "translate" },
+                onTranslate = {
+                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.TRANSLATE)
+                    resumePage = "translate"
+                },
+                onFeatureUsage = { featureUsageOpen = true },
             )
+        }
+        if (featureUsageOpen && resumePage == "overview") {
+            ReplayFeatureUsageDialog(onClose = { featureUsageOpen = false })
         }
         if (restorePages && listeningStore == null && resumePage != "overview") {
             Column(Modifier.fillMaxSize().padding(20.dp)) {

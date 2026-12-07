@@ -155,6 +155,10 @@ internal fun DictionaryWorkspaceDialog(
         showGoals = false
     }
     var coreLessonOpen by remember { mutableStateOf(false) }
+    fun openCoreLesson() {
+        ReplayFeatureUsage.record(context, ReplayFeature.CORE_WORDS)
+        coreLessonOpen = true
+    }
     fun closeTabs(ids: Set<String>, preferred: String = "") {
         savePages(pages.close(ids, preferred))
         if (pages.active == null) showGoals = true
@@ -234,7 +238,7 @@ internal fun DictionaryWorkspaceDialog(
                     TextButton(onClick = { showHidden = !showHidden }) { Text(if (showHidden) "Hide inactive goals" else "Show hidden goals (${hidden.size})") }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
-                            Button(onClick = { coreLessonOpen = true }, modifier = Modifier.fillMaxWidth().testTag("core360_course_open")) {
+                            Button(onClick = ::openCoreLesson, modifier = Modifier.fillMaxWidth().testTag("core360_course_open")) {
                                 Text("360 高频词 · 开始 / 继续训练")
                             }
                         }
@@ -251,7 +255,7 @@ internal fun DictionaryWorkspaceDialog(
                                         (goal.target?.let { " / $it target" } ?: "") + if (goal.pending) " · pending source" else "",
                                         style = MaterialTheme.typography.bodySmall)
                                     if (!goal.pending && goal.available > 0) {
-                                        Button(onClick = { if (id == CORE_360_GOAL) coreLessonOpen = true else openStudy(id) }, modifier = Modifier.fillMaxWidth()) {
+                                        Button(onClick = { if (id == CORE_360_GOAL) openCoreLesson() else openStudy(id) }, modifier = Modifier.fillMaxWidth()) {
                                             Text(if (id == CORE_360_GOAL) "360 听说释义训练" else "Learn / Review")
                                         }
                                     } else if (!isOriginalLtwfGoal(id) && goal.available > 0) {

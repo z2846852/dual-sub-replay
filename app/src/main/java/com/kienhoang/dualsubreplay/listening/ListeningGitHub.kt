@@ -32,9 +32,14 @@ import javax.crypto.spec.GCMParameterSpec
 /** PAT ciphertext never enters Android backup: its Keystore key is device-bound. */
 internal class ListeningVault(
     context: Context,
+    private val namespace: Namespace = Namespace.ENGLISH,
 ) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "english-github-pat.bin"))
-    private val alias = "dual-sub-english-keystore-v1"
+    enum class Namespace(val file: String, val alias: String) {
+        ENGLISH("english-github-pat.bin", "dual-sub-english-keystore-v1"),
+        FEATURE_USAGE("feature-usage-diary-pat.bin", "replay-feature-usage-diary-keystore-v1"),
+    }
+    private val file = AtomicFile(File(context.noBackupFilesDir, namespace.file))
+    private val alias = namespace.alias
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore")

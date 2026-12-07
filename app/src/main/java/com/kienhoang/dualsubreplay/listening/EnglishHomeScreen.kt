@@ -63,6 +63,7 @@ internal fun EnglishHomeScreen(
     onDetails: () -> Unit, onVideo: () -> Unit, onVideoStats: () -> Unit,
     onSettings: () -> Unit, onTranslate: () -> Unit,
     onCoreLesson: () -> Unit = onVocabulary,
+    onFeatureUsage: () -> Unit = {},
 ) {
     val context = LocalContext.current.applicationContext
     val cache = remember(context) { EnglishHomeCalendarFile(context) }
@@ -116,7 +117,13 @@ internal fun EnglishHomeScreen(
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("学习日历", style = MaterialTheme.typography.titleMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Text("学习日历", style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = onFeatureUsage, modifier = Modifier.testTag("replay_feature_usage_open")) {
+                                Text("功能使用统计")
+                            }
+                        }
                         if (days.isEmpty()) {
                             Text(if (storeError) "本地记录读取失败" else "正在读取本地日历…", style = MaterialTheme.typography.bodySmall)
                         } else {
