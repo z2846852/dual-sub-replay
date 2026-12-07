@@ -96,23 +96,24 @@ internal object ListeningRecallCheck {
         }
     }
 
+    private fun lexemes(text: String): Sequence<String> =
+        wordPattern.findAll(Normalizer.normalize(text, Normalizer.Form.NFKC)).map { it.value }
+
+    private fun spellingKey(word: String): String = word.lowercase(Locale.ROOT).replace(apostrophes, "'")
+
     private fun words(text: String): List<Word> =
-        wordPattern
-            .findAll(Normalizer.normalize(text, Normalizer.Form.NFKC))
-            .map { match ->
-                val shown = match.value
+        lexemes(text)
+            .map { shown ->
                 Word(
                     shown,
-                    shown.lowercase(Locale.ROOT).replace(apostrophes, "'")
+                    spellingKey(shown)
                         .let { numberWords[it] ?: it },
                 )
             }.flatMap(::expand)
             .toList()
 
     /** Dictionary spelling uses the same token boundaries without expanding contractions. */
-    fun spellingParts(text: String): List<String> = wordPattern
-        .findAll(Normalizer.normalize(text, Normalizer.Form.NFKC))
-        .map { it.value.lowercase(Locale.ROOT).replace(apostrophes, "'") }.toList()
+    fun spellingParts(text: String): List<String> = lexemes(text).map(::spellingKey).toList()
 
     /** Same canonical tokens as grading, including contractions and number spelling. */
     fun answerKey(text: String): String = words(text).joinToString(" ") { it.key }

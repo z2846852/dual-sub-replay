@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
@@ -34,7 +32,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,10 +51,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import com.kienhoang.dualsubreplay.translation.GoogleWebTranslator
 import com.kienhoang.dualsubreplay.translation.OnDeviceTranslator
 import com.kienhoang.dualsubreplay.ui.GOOGLE_TRANSLATION_CHOICE
@@ -67,16 +62,6 @@ import com.kienhoang.dualsubreplay.ui.availableTranslationChoices
 import com.kienhoang.dualsubreplay.ui.translateWithChoice
 import java.io.File
 import com.kienhoang.dualsubreplay.R
-
-internal const val RECALL_CORRECT_FEEDBACK_MS = 650L
-
-@Composable
-internal fun recallAnswerColors(matched: Boolean, matchedStroke: Color = MaterialTheme.colorScheme.tertiary) = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = if (matched) matchedStroke else MaterialTheme.colorScheme.primary,
-    unfocusedBorderColor = if (matched) matchedStroke else MaterialTheme.colorScheme.outline,
-    focusedContainerColor = if (matched) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent,
-    unfocusedContainerColor = if (matched) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent,
-)
 
 /**
  * The learner controls when hints are exposed. The native text field keeps long-press word
@@ -196,13 +181,10 @@ internal fun ListeningRecallCard(
             checkAnswer()
         }
     }
-    LaunchedEffect(advancePending, autoNext, line.id) {
-        if (advancePending && (autoNext || isSitcom)) {
-            delay(RECALL_CORRECT_FEEDBACK_MS)
-            advancePending = false
-            onSaveDraft(answer)
-            onAutoAdvance()
-        }
+    PracticeAdvanceAfterFeedback(pack.id to line.id, advancePending && (autoNext || isSitcom)) {
+        advancePending = false
+        onSaveDraft(answer)
+        onAutoAdvance()
     }
 
     Card(
@@ -261,7 +243,7 @@ internal fun ListeningRecallCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            OutlinedTextField(
+            PracticeRecallInput(
                 value = answer,
                 onValueChange = {
                     answer = it
@@ -269,12 +251,9 @@ internal fun ListeningRecallCard(
                     if (lastChecked != it) revealed = 0
                 },
                 modifier = Modifier.fillMaxWidth().testTag("recall_answer"),
-                placeholder = { Text(stringResource(R.string.listening_recall_placeholder)) },
-                minLines = 1,
-                maxLines = 3,
-                colors = recallAnswerColors(verifiedPass),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { checkAnswer() }),
+                placeholder = stringResource(R.string.listening_recall_placeholder),
+                matched = verifiedPass,
+                onDone = { checkAnswer() },
                 trailingIcon = {
                     if (answer.isNotEmpty()) {
                         IconButton(onClick = {

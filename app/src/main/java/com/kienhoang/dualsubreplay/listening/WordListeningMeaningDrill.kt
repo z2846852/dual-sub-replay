@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.testTag
@@ -22,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import com.kienhoang.dualsubreplay.ui.rememberWordPronouncer
 import java.util.Locale
 import kotlin.random.Random
-import kotlinx.coroutines.delay
 
 internal data class WordListeningQuestion(
     val word: String, val meaning: String, val sentence: String?,
@@ -120,7 +120,6 @@ internal fun WordListeningMeaningDrill(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val answerFocus = remember(question) { FocusRequester() }
-    val advance by rememberUpdatedState(onNext)
     val correctColor = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF83E5A4) else Color(0xFF186C3C)
     fun listen() {
         message = ""
@@ -141,12 +140,9 @@ internal fun WordListeningMeaningDrill(
         answerFocus.requestFocus()
         keyboard?.show()
     }
-    LaunchedEffect(question, state.advanceAutomatically) {
-        if (state.advanceAutomatically) {
-            delay(RECALL_CORRECT_FEEDBACK_MS)
-            voice.stop()
-            advance()
-        }
+    PracticeAdvanceAfterFeedback(question, state.advanceAutomatically) {
+        voice.stop()
+        onNext()
     }
     Column(modifier.fillMaxWidth().imePadding(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -156,7 +152,7 @@ internal fun WordListeningMeaningDrill(
                 TextButton(onClick = ::listen, enabled = !state.advanceAutomatically,
                     modifier = Modifier.testTag("word_drill_listen")) { Text("重听") }
             }
-            OutlinedTextField(
+            PracticeRecallInput(
                 value = if (state.revealed) question.word else typed,
                 onValueChange = { value ->
                     val bounded = value.take(240)
@@ -169,11 +165,12 @@ internal fun WordListeningMeaningDrill(
                 },
                 singleLine = true, readOnly = state.recalled || state.revealed,
                 modifier = Modifier.fillMaxWidth().focusRequester(answerFocus).testTag("word_drill_input"),
-                placeholder = { Text("输入听到的词") },
+                placeholder = "输入听到的词",
+                matched = state.recalled && !state.revealed, matchedStroke = correctColor,
+                onDone = ::hideKeyboard,
                 trailingIcon = { if (state.recalled && !state.revealed) Text("✓", color = correctColor) },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false, keyboardType = KeyboardType.Text),
-                colors = recallAnswerColors(state.recalled && !state.revealed, matchedStroke = correctColor),
+                    autoCorrectEnabled = false, keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
             )
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
             if (state.recalled || state.revealed) {
