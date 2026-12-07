@@ -10,6 +10,9 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import com.kienhoang.dualsubreplay.ui.theme.DualSubTheme
@@ -38,6 +41,25 @@ class WordListeningMeaningDrillUiTest {
         compose.onNodeWithTag("word_drill_reset_choices").performScrollTo().performClick()
         compose.onNodeWithText("选英文释义").assertExists()
         compose.onNodeWithText("本次词义：正确 0 · 错误 0").assertExists()
+    }
+
+    @Test fun tappingOptionTextAnswersAndHoldingTheWordOpensLookupOnly() {
+        val q = WordListeningQuestion("help", "Assist", null, listOf("Leave", "Assist", "Move", "Own"))
+        var lookup = ""
+        var saved: WordDrillAttempt? = null
+        compose.setContent {
+            DualSubTheme {
+                WordListeningMeaningDrill(q, Modifier.fillMaxSize(), definitionFor = { null },
+                    savedAttempt = WordDrillAttempt("help", WordDrillState(recalled = true)),
+                    onAttemptChanged = { saved = it }, onLookupWord = { lookup = it }, onNext = {})
+            }
+        }
+        compose.onNodeWithText("Move", useUnmergedTree = true).performScrollTo()
+            .performTouchInput { longClick(center) }
+        compose.runOnIdle { assertEquals("Move", lookup); assertEquals(null, saved) }
+        compose.onNodeWithText("Leave", useUnmergedTree = true).performScrollTo()
+            .performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals(setOf("Leave"), saved?.state?.wrong) }
     }
 
     @Test fun autoplayTypingUnlocksChoicesOnlyAndCorrectMeaningAdvances() {

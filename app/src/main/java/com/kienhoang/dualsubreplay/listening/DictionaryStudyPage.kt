@@ -25,11 +25,19 @@ import org.json.JSONObject
 internal data class DictionaryStudyCard(
     val id: String, val word: String, val meaning: String, val examples: List<String>,
     val detail: String = "",
+    val previousId: String? = null,
 )
 internal fun dictionaryStudyCards(goal: String, snapshot: DictionarySnapshot, original: LtwfOriginal): List<DictionaryStudyCard> {
     if (isOriginalLtwfGoal(goal)) return original.records(goal).map {
         DictionaryStudyCard("original:" + it.id, it.title, it.displayText, ltwfStudyExamples(it.text),
             it.lesson?.let { n -> "Lesson " + n + " · " + it.id.removePrefix("ltwf-l-") } ?: "Original index")
+    }
+    if (goal == CORE_360_GOAL) return core360Lines(snapshot).map { line ->
+        val entry = snapshot.lookup(line.word).firstOrNull()
+        val sense = entry?.senses?.firstOrNull()
+        DictionaryStudyCard("core360:" + line.word, line.word, line.meaning,
+            listOfNotNull(line.sentence), entry?.pos.orEmpty(),
+            previousId = if (entry != null && sense != null) "sense:" + entry.id + "/" + sense.id else null)
     }
     return snapshot.goals.firstOrNull { it.id == goal }?.members.orEmpty().mapNotNull { word ->
         val entry = snapshot.lookup(word).firstOrNull() ?: return@mapNotNull null
@@ -77,6 +85,7 @@ internal fun DictionaryStudyPage(
     val mode = tab.studyMode
     val storeState by store.state.collectAsStateWithLifecycle()
     LaunchedEffect(cards) {
+        if (tab.goalId == CORE_360_GOAL) return@LaunchedEffect
         val legacy = cards.mapNotNull { c -> storage.legacy(c.id)?.let { c.id to (c.word to it) } }.toMap()
         store.migrateDictionaryStudyMemory(legacy)
         storage.markMigrated(legacy.keys)
@@ -92,6 +101,7 @@ internal fun DictionaryStudyPage(
     val due = dictionaryDueCards(cards, memories, System.currentTimeMillis())
     var index by remember(cards, mode) { mutableIntStateOf(dictionaryResumeIndex(cards, storage.cursor(tab.goalId), memories)) }
     var queue by remember(cards, mode) { mutableStateOf(due.map { it.id }) }
+    var reviewLoading by remember(cards, mode) { mutableStateOf(mode == "review" && tab.goalId == CORE_360_GOAL) }
     LaunchedEffect(cards, mode) {
         if (mode == "review" && tab.goalId == CORE_360_GOAL) {
             queue = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -99,14 +109,22 @@ internal fun DictionaryStudyPage(
                     .filter { it.mode == "meaning" }.associateBy { it.id }
                 val existing = currentMemories()
                 val known = cards.filter { dictionaryStudyItemId(it.id) in existing }.map { it.id }.toSet()
-                val seeds = core360ReviewSeeds(context, cards, known, System.currentTimeMillis())
-                store.migrateDictionaryStudyMemory(seeds)
+                val prior = cards.mapNotNull { card ->
+                    if (card.id in known) return@mapNotNull null
+                    val older = card.previousId ?: return@mapNotNull null
+                    val memory = existing[dictionaryStudyItemId(older)]?.memory ?: storage.legacy(older)
+                        ?: return@mapNotNull null
+                    card.id to (card.word to memory)
+                }.toMap()
+                val seeds = core360ReviewSeeds(context, cards, known + prior.keys, System.currentTimeMillis())
+                store.migrateDictionaryStudyMemory(prior + seeds)
                 val refreshed = currentMemories()
                 val scheduled = cards.mapNotNull { c ->
                     refreshed[dictionaryStudyItemId(c.id)]?.memory?.let { c.id to it }
                 }.toMap()
                 dictionaryDueCards(cards, scheduled, System.currentTimeMillis()).map { it.id }
             }
+            reviewLoading = false
         }
     }
     var finished by remember(cards, mode) { mutableStateOf(false) }
@@ -237,6 +255,11 @@ internal fun DictionaryStudyPage(
         TextButton(onClick = {
             reading?.cancel(); voice.stop(); autoFollow = false; pendingSpeech = null; offlinePanel = true
         }, enabled = cards.isNotEmpty()) { Text("Offline resources · Download / verify") }
+        if (reviewLoading) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("正在读取到期词卡…")
+            return@Column
+        }
         if (cards.isEmpty()) {
             Text("No local course cards. Download the original or sync English first.")
             return@Column

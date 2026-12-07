@@ -1,6 +1,11 @@
 package com.kienhoang.dualsubreplay.listening
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +28,13 @@ import androidx.compose.ui.unit.dp
 import com.kienhoang.dualsubreplay.ui.rememberWordPronouncer
 import java.util.Locale
 import kotlin.random.Random
+
+private val lookupToken = Regex("[A-Za-z]+(?:['’][A-Za-z]+)*")
+
+internal fun drillWordAt(text: String, offset: Int): String? {
+    if (offset !in text.indices) return null
+    return lookupToken.findAll(text).firstOrNull { offset in it.range }?.value
+}
 
 internal data class WordListeningQuestion(
     val word: String, val meaning: String, val sentence: String?,
@@ -127,6 +139,7 @@ internal data class WordDrillAttempt(val typed: String = "", val state: WordDril
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun WordListeningMeaningDrill(
     question: WordListeningQuestion,
@@ -138,6 +151,8 @@ internal fun WordListeningMeaningDrill(
     savedAttempt: WordDrillAttempt? = null,
     onAttemptChanged: ((WordDrillAttempt) -> Unit)? = null,
     onLookupWord: ((String) -> Unit)? = null,
+    historyReadOnly: Boolean = false,
+    nextLabel: String = "继续",
     onNext: () -> Unit,
 ) {
     val voice = rememberWordPronouncer()
@@ -230,6 +245,8 @@ internal fun WordListeningMeaningDrill(
             )
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
             if (state.recalled || state.revealed) {
+                if (onLookupWord != null) Text("轻点选答案 · 长按英文查词",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 question.options.forEachIndexed { index, choice ->
                     val right = choice == question.meaning && (state.selected != null || state.revealed)
                     val wrong = choice in state.wrong
@@ -253,19 +270,33 @@ internal fun WordListeningMeaningDrill(
                             }
                         }
                     } else {
-                        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, border = choiceBorder) {
-                            Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = ::choose, enabled = state.canChoose && !wrong,
-                                    modifier = Modifier.testTag("word_drill_option_$index"),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                                    Text(listOf("A", "B", "C", "D")[index], color = if (right) correctColor else if (wrong) MaterialTheme.colorScheme.error else Color.Unspecified)
-                                }
-                                Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
-                                    DictionaryLinkedText(choice, ::lookupWord)
-                                }
-                                if (right || wrong) Text(if (right) "✓" else "×",
-                                    color = if (right) correctColor else MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.padding(horizontal = 8.dp))
+                        val canAnswer = state.canChoose && !wrong && !historyReadOnly
+                        val currentTap by rememberUpdatedState { if (canAnswer) choose() }
+                        val currentLookup by rememberUpdatedState<(String) -> Unit>(::lookupWord)
+                        var layout by remember(choice) { mutableStateOf<TextLayoutResult?>(null) }
+                        val tint = when {
+                            right -> correctColor
+                            wrong -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                        Surface(
+                            Modifier.fillMaxWidth().testTag("word_drill_option_$index")
+                                .combinedClickable(onClick = { currentTap() }, onLongClickLabel = "查词",
+                                    onLongClick = { lookupToken.find(choice)?.value?.let(currentLookup) }),
+                            shape = MaterialTheme.shapes.small, border = choiceBorder,
+                            color = if (right || wrong) tint.copy(alpha = .08f) else MaterialTheme.colorScheme.surface
+                        ) {
+                            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(listOf("A", "B", "C", "D")[index], color = tint, style = MaterialTheme.typography.labelLarge)
+                                Text(choice, color = tint, style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f).pointerInput(choice) {
+                                        detectTapGestures(onTap = { currentTap() }, onLongPress = { pos ->
+                                            val offset = layout?.getOffsetForPosition(pos)
+                                            offset?.let { drillWordAt(choice, it.coerceAtMost(choice.lastIndex)) }?.let(currentLookup)
+                                        })
+                                    }, onTextLayout = { layout = it })
+                                if (right || wrong) Text(if (right) "✓" else "×", color = tint)
                             }
                         }
                     }
@@ -276,7 +307,7 @@ internal fun WordListeningMeaningDrill(
                         Text("本次词义：正确 ${state.correctCount} · 错误 ${state.wrongCount}",
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.weight(1f).testTag("word_drill_counts"))
-                        TextButton(enabled = state.canAdvance || state.wrong.isNotEmpty(), onClick = {
+                        if (!historyReadOnly) TextButton(enabled = state.canAdvance || state.wrong.isNotEmpty(), onClick = {
                             shouldAdvance = false
                             state = state.resetChoices()
                             saveAttempt()
@@ -301,7 +332,7 @@ internal fun WordListeningMeaningDrill(
                 state = state.copy(revealed = true); saveAttempt(); hideKeyboard()
             }) { Text("看答案") }
             else if (state.revealed || keepHistory) Button(onClick = { shouldAdvance = false; voice.stop(); onNext() }, modifier = Modifier.testTag("word_drill_next")) {
-                Text("继续")
+                Text(nextLabel)
             }
         }
     }

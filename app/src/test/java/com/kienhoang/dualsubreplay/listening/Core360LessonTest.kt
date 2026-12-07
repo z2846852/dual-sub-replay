@@ -67,6 +67,30 @@ class Core360LessonTest {
         assertFalse(wordDrillMatch("help", " . ,  "))
     }
 
+    @Test fun continuePointMovesPastCurrentAndReturnsToEarlierUnfinishedWords() {
+        val roster = core360Roster()
+        assertEquals(roster[54], core360NextPending(roster, 53) { it in roster.take(54) })
+        assertEquals(roster[2], core360NextPending(roster, 359) { it != roster[2] })
+        assertNull(core360NextPending(roster, 359) { true })
+    }
+
+    @Test fun longPressLocatesExactWordNotTheWholeDefinition() {
+        val sentence = "To make someone’s work easier."
+        assertEquals("someone’s", drillWordAt(sentence, sentence.indexOf("someone") + 5))
+        assertEquals("work", drillWordAt(sentence, sentence.indexOf("work")))
+        assertNull(drillWordAt(sentence, 2))
+        assertNull(drillWordAt(sentence, sentence.lastIndex))
+    }
+
+    @Test fun builtInWordsAreReviewCardsEvenWithoutDownloadedDictionary() {
+        val cards = dictionaryStudyCards(CORE_360_GOAL, DictionarySnapshot.Empty, LtwfOriginal.Empty)
+        assertEquals(36, cards.size)
+        val help = cards.single { it.word == "help" }
+        assertEquals("core360:help", help.id)
+        assertEquals(coreStarterLines.single { it.word == "help" }.meaning, help.meaning)
+        assertNull(help.previousId)
+    }
+
     @Test fun fixedRosterKeepsAll360PositionsEvenWithoutDictionary() {
         val roster = core360Roster()
         assertEquals(360, roster.size)

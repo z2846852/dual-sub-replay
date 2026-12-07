@@ -7,7 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -117,6 +116,10 @@ internal fun core360Lines(snapshot: DictionarySnapshot): List<Core360Line> {
     }
 }
 
+internal fun core360NextPending(roster: List<String>, position: Int, completed: (String) -> Boolean): String? =
+    roster.drop(position + 1).firstOrNull { !completed(it) }
+        ?: roster.take(position).firstOrNull { !completed(it) }
+
 internal fun coreLessonResume(rows: List<Core360Line>, cursor: String, completed: Set<String>): Int {
     val saved = rows.indexOfFirst { it.word == cursor }
     return if (saved >= 0) saved else rows.indexOfFirst { it.word !in completed }.coerceAtLeast(0)
@@ -195,10 +198,12 @@ private fun Core360LessonPage(
     var legacyPassed by remember { mutableStateOf(prefs.getStringSet("checked_v2", emptySet()).orEmpty().toSet()) }
     fun status(word: String) = core360Status(records[word]?.second?.state, word in legacyPassed)
     fun completed(word: String) = status(word) in setOf(Core360Status.GREEN, Core360Status.YELLOW)
-    var cursor by remember {
-        mutableStateOf(prefs.getString("cursor", null)?.takeIf { it in roster }
-            ?: roster.firstOrNull { !completed(it) } ?: roster.first())
+    var resume by remember {
+        val saved = (prefs.getString("resume_cursor_v2", null) ?: prefs.getString("cursor", null))?.takeIf { it in roster }
+        val next = if (saved != null && completed(saved)) core360NextPending(roster, roster.indexOf(saved), ::completed) else saved
+        mutableStateOf(next ?: roster.firstOrNull { !completed(it) } ?: roster.last())
     }
+    var cursor by remember { mutableStateOf(resume) }
     var visit by remember { mutableIntStateOf(0) }
     val index = roster.indexOf(cursor).coerceAtLeast(0)
     val word = roster[index]
@@ -211,14 +216,25 @@ private fun Core360LessonPage(
         if (to !in roster.indices) return
         visit++
         cursor = roster[to]
-        prefs.edit().putString("cursor", cursor).apply()
+    }
+    fun continueFrom(unavailableOrRevealed: Boolean = false) {
+        // Back, grid and historical browsing never replace the saved point of progress.
+        if (word != resume) { jump(roster.indexOf(resume)); return }
+        if (unavailableOrRevealed) {
+            val next = ((index + 1)..roster.lastIndex).firstOrNull { !completed(roster[it]) } ?: return
+            resume = roster[next]
+            prefs.edit().putString("resume_cursor_v2", resume).apply()
+            jump(next)
+        }
     }
     fun save(q: WordListeningQuestion, answer: WordDrillAttempt) {
         val previouslyCompleted = completed(word)
         cursor = word
         records[word] = q to answer
         legacyPassed = legacyPassed - word
-        prefs.edit().putString("cursor", cursor).putStringSet("checked_v2", legacyPassed)
+        if (word == resume && !previouslyCompleted && completed(word))
+            resume = core360NextPending(roster, index, ::completed) ?: word
+        prefs.edit().putString("resume_cursor_v2", resume).putStringSet("checked_v2", legacyPassed)
             .putString(attemptKey(word), answer.encode(q)).apply {
                 if (completed(word)) {
                     if (!previouslyCompleted || !prefs.contains("completed_at:" + word))
@@ -231,14 +247,22 @@ private fun Core360LessonPage(
     val red = roster.count { status(it) == Core360Status.RED }
     val yellow = roster.count { status(it) == Core360Status.YELLOW }
     Column(modifier.fillMaxWidth().testTag("core360_lesson_page"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("第 ${index + 1}/360 词 · 第 ${index / 12 + 1} 课",
-            style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("core360_position"))
+        val reviewing = word != resume
+        val passedAtEntry = remember(word, visit) { completed(word) && records[word] != null }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("第 ${index + 1} / 360 · 第 ${index / 12 + 1} 课", Modifier.weight(1f).testTag("core360_position"),
+                style = MaterialTheme.typography.titleMedium)
+            if (reviewing) TextButton(onClick = { jump(roster.indexOf(resume)) }) { Text("回到续做") }
+        }
+        if (passedAtEntry) Text("历史答题回看", style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary)
         if (question == null) {
             Column(Modifier.weight(1f)) {
                 Text("该词的离线词条尚未同步。")
                 Row {
                     TextButton(enabled = index > 0, onClick = { jump(index - 1) }) { Text("上一词") }
-                    TextButton(enabled = index < roster.lastIndex, onClick = { jump(index + 1) }) { Text("下一词") }
+                    TextButton(enabled = index < roster.lastIndex || reviewing,
+                        onClick = { continueFrom(unavailableOrRevealed = true) }) { Text(if (reviewing) "回到续做" else "下一词") }
                 }
             }
         } else key(visit, word) {
@@ -251,7 +275,9 @@ private fun Core360LessonPage(
                     onLookupWord = onLookupWord,
                     onBack = if (index > 0) ({ jump(index - 1) }) else null,
                     definitionFor = { drillDefinition(snapshot, it) },
-                    onNext = { if (index < roster.lastIndex) jump(index + 1) }
+                    historyReadOnly = passedAtEntry,
+                    nextLabel = if (passedAtEntry || reviewing) "回到续做" else "继续",
+                    onNext = { continueFrom(unavailableOrRevealed = true) }
                 )
             }
         }
@@ -291,34 +317,63 @@ internal fun core360ReviewSeeds(context: Context, cards: List<DictionaryStudyCar
 
 @Composable
 private fun Core360ProgressGrid(statuses: List<Core360Status>, current: Int, onSelect: (Int) -> Unit) {
-    val gridState = rememberLazyGridState()
-    val dark = MaterialTheme.colorScheme.background.luminance() < .45f
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < .45f
     val green = if (dark) Color(0xFF83E5A4) else Color(0xFF25864D)
     val yellow = if (dark) Color(0xFFEAC34A) else Color(0xFFB88900)
-    val gray = MaterialTheme.colorScheme.surfaceVariant
-    val red = MaterialTheme.colorScheme.error
-    val outline = MaterialTheme.colorScheme.onSurface
-    val shape = RoundedCornerShape(3.dp)
-    LaunchedEffect(current) {
-        if (gridState.layoutInfo.visibleItemsInfo.none { it.index == current })
-            gridState.scrollToItem((current / 20) * 20)
+    val red = colors.error
+    val gray = colors.surfaceVariant
+    val shape = RoundedCornerShape(2.dp)
+    var expanded by remember { mutableStateOf(false) }
+
+    fun color(status: Core360Status) = when (status) {
+        Core360Status.GREEN -> green
+        Core360Status.YELLOW -> yellow
+        Core360Status.RED -> red
+        Core360Status.NEW -> gray
     }
-    LazyVerticalGrid(columns = GridCells.Fixed(20), state = gridState,
-        modifier = Modifier.fillMaxWidth().height(136.dp).testTag("core360_progress_grid"),
-        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        items(statuses.size, key = { it }) { i ->
-            val status = statuses[i]
-            val color = when (status) {
-                Core360Status.GREEN -> green
-                Core360Status.YELLOW -> yellow
-                Core360Status.RED -> red
-                Core360Status.NEW -> gray
+
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(Core360Status.GREEN to "初过", Core360Status.RED to "未过",
+                Core360Status.YELLOW to "纠错", Core360Status.NEW to "未做").forEach { (status, label) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Box(Modifier.size(6.dp).background(color(status), shape))
+                    Text(label, style = MaterialTheme.typography.labelSmall)
+                }
             }
-            Box(Modifier.fillMaxWidth().height(15.dp).background(color, shape)
-                .border(if (i == current) 2.dp else 0.dp, outline, shape)
-                .clickable { onSelect(i) }
-                .semantics { contentDescription = "第 ${i + 1} 词：${status.label}" }
-                .testTag("core360_dot_${i + 1}"))
+        }
+        TextButton(onClick = { expanded = true }) { Text("放大") }
+    }
+    Column(Modifier.fillMaxWidth().testTag("core360_progress_grid"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        statuses.chunked(30).forEachIndexed { row, group ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                group.forEachIndexed { cell, status ->
+                    val i = row * 30 + cell
+                    Box(Modifier.weight(1f).height(7.dp).background(color(status), shape)
+                        .border(if (i == current) 2.dp else 0.dp, colors.onSurface, shape)
+                        .clickable { onSelect(i) }
+                        .semantics { contentDescription = "第 ${i + 1} 词：${status.label}" }
+                        .testTag("core360_dot_${i + 1}"))
+                }
+            }
         }
     }
+    if (expanded) AlertDialog(
+        onDismissRequest = { expanded = false }, title = { Text("360 词总览") },
+        text = {
+            LazyVerticalGrid(columns = GridCells.Fixed(8), modifier = Modifier.heightIn(max = 400.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(statuses.size, key = { it }) { i ->
+                    Box(Modifier.height(39.dp).background(color(statuses[i]), shape)
+                        .border(if (i == current) 2.dp else 0.dp, colors.onSurface, shape)
+                        .clickable { expanded = false; onSelect(i) }
+                        .semantics { contentDescription = "第 ${i + 1} 词：${statuses[i].label}" },
+                        contentAlignment = Alignment.Center) {
+                        val foreground = if (color(statuses[i]).luminance() > .42f) Color.Black else Color.White
+                        Text((i + 1).toString(), color = foreground, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { expanded = false }) { Text("关闭") } })
 }
