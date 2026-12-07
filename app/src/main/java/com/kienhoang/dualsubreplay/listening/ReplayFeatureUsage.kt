@@ -66,15 +66,16 @@ internal fun ReplayFeatureUsageDialog(onClose: () -> Unit) {
         }
     }
     LaunchedEffect(host) {
-        configured = withContext(Dispatchers.IO) { vault.isConfigured() }
-        host.snapshot(refreshState)
+        val token = withContext(Dispatchers.IO) { runCatching { vault.read() }.getOrNull().orEmpty() }
+        configured = token.isNotBlank()
+        if (configured) host.applyOwnerDefaults(token, refreshState) else host.snapshot(refreshState)
     }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("功能使用统计") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()).testTag("replay_feature_usage"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("只记你主动使用功能的日期和次数，不记单词、字幕、视频或个人内容。默认关闭。")
+                Text("只记你主动使用功能的日期和次数，不记单词、字幕、视频或个人内容。匹配私有 My Diary 的授权后才默认开启；可以随时关闭。")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("本机统计", Modifier.weight(1f))
                     Switch(
@@ -91,7 +92,7 @@ internal fun ReplayFeatureUsageDialog(onClose: () -> Unit) {
                         modifier = Modifier.testTag("replay_feature_usage_private_sync"),
                     )
                 }
-                if (state?.enabled == true && !configured) {
+                if (!configured) {
                     Text("可只保存在本机。要同步，请单独配置有 My Diary 内容读写权限的 PAT。")
                     OutlinedTextField(
                         value = pendingToken, onValueChange = { if (it.length <= 300) pendingToken = it },
@@ -105,9 +106,19 @@ internal fun ReplayFeatureUsageDialog(onClose: () -> Unit) {
                         scope.launch {
                             val saved = withContext(Dispatchers.IO) { runCatching { vault.save(token) }.isSuccess }
                             configured = saved
-                            busy = false
-                            notice = if (saved) "PAT 已加密保存。你可以单独开启私有同步。" else ""
-                            error = if (saved) "" else "PAT 保存失败，请重试。"
+                            if (saved) {
+                                notice = "PAT 已加密保存，正在核对私有授权。"
+                                error = ""
+                                host.applyOwnerDefaults(token) { result ->
+                                    main.post {
+                                        notice = if (result.getOrNull()?.syncEnabled == true) "私有同步已开启。" else "设置已保存，仍可手动调整开关。"
+                                        refreshState(result)
+                                    }
+                                }
+                            } else {
+                                busy = false
+                                error = "PAT 保存失败，请重试。"
+                            }
                         }
                     }) { Text("保存凭据") }
                 }
