@@ -253,7 +253,6 @@ fun DualSubApp(
     }
     // The dictionary persists its own active tab; only explicit new links select an initial word.
     var expandedDictionaryWord by remember { mutableStateOf<String?>(null) }
-    var startCoreLesson by remember { mutableStateOf(false) }
     // The no-captions card's "Add a free Gemini key" opens Settings → AI assistant.
     var aiSettingsRequestId by remember { mutableLongStateOf(0L) }
     // The word card's More → Word card settings opens Settings → Word learning.
@@ -419,8 +418,8 @@ fun DualSubApp(
             com.kienhoang.dualsubreplay.listening.EnglishHomeScreen(
                 store = listeningStore, immersionDays = immersionDays, storeError = storeError,
                 onRetry = { loadRetry++ },
-                onVocabulary = { startCoreLesson = false; resumePage = "dictionary" },
-                onCoreLesson = { startCoreLesson = true; resumePage = "dictionary" },
+                onVocabulary = { resumePage = "dictionary" },
+                onCoreLesson = { resumePage = "core360" },
                 onRecall = { listeningFromShortcut = false; listeningFromOverview = false; resumePage = "listening" },
                 onReview = { listeningFromShortcut = false; listeningFromOverview = true; resumePage = "review" },
                 onDetails = { listeningFromShortcut = false; listeningFromOverview = true; resumePage = "listening" },
@@ -444,13 +443,15 @@ fun DualSubApp(
                 openOverviewPage()
             }
         }
+        if (restorePages && listeningStore != null && resumePage == "core360") {
+            com.kienhoang.dualsubreplay.listening.Core360LessonDialog(listeningStore, onClose = { openOverviewPage() })
+        }
         if (restorePages && listeningStore != null && resumePage == "dictionary") {
             DictionaryWorkspaceDialog(
                 store = listeningStore,
                 revision = 0,
                 initialWord = expandedDictionaryWord,
-                startCoreLesson = startCoreLesson,
-                onClose = { startCoreLesson = false; expandedDictionaryWord = null; returnFromPage() },
+                onClose = { expandedDictionaryWord = null; returnFromPage() },
             )
         } else if (restorePages && resumePage == "youtube") {
             state.selectedLearningWord?.let { selection ->

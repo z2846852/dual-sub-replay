@@ -110,7 +110,7 @@ internal fun EnglishHomeScreen(
             }
             item {
                 Button(onClick = onCoreLesson, modifier = Modifier.fillMaxWidth().testTag("home_core360_lesson")) {
-                    Text("360 高频词 · 开始 / 继续跟读")
+                    Text("360 高频词 · 开始 / 继续训练")
                 }
             }
             item {

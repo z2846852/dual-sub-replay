@@ -2,16 +2,18 @@ package com.kienhoang.dualsubreplay.listening
 
 import android.content.Context
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.kienhoang.dualsubreplay.ui.rememberWordPronouncer
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 
 internal const val CORE_360_GOAL = "core360"
@@ -74,73 +76,107 @@ internal fun coreLessonResume(rows: List<Core360Line>, cursor: String, completed
 }
 
 @Composable
-internal fun Core360LessonPage(snapshot: DictionarySnapshot, store: ListeningStore,
-                             onLookup: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun Core360LessonDialog(
+    store: ListeningStore,
+    snapshot: DictionarySnapshot? = null,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    var loaded by remember(snapshot) { mutableStateOf(snapshot) }
+    var cachedError by remember { mutableStateOf(false) }
+    LaunchedEffect(context, snapshot) {
+        if (snapshot == null) {
+            loaded = withContext(Dispatchers.IO) {
+                try {
+                    val cache = OfflineDictionaryCache(context)
+                    try { cache.readSnapshot() } finally { cache.close() }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            }
+            if (loaded == null) {
+                cachedError = true
+                loaded = DictionarySnapshot.Empty
+            }
+        }
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("360 高频词", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onClose) { Text("退出课程") }
+                }
+                val current = loaded
+                if (current == null) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("正在读取离线词包…")
+                } else {
+                    if (cachedError) Text("离线词包读取失败，仍可练内置词。", style = MaterialTheme.typography.labelMedium)
+                    Core360LessonPage(current, store, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Core360LessonPage(snapshot: DictionarySnapshot, store: ListeningStore, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("core360_sentence_lesson", Context.MODE_PRIVATE) }
     val lines = remember(snapshot) { core360Lines(snapshot) }
     var cursor by remember { mutableStateOf(prefs.getString("cursor", "").orEmpty()) }
-    var completed by remember { mutableStateOf(prefs.getStringSet("seen", emptySet()).orEmpty().toSet()) }
-    var doneAt by remember { mutableIntStateOf(0) }
-    val index = coreLessonResume(lines, cursor, completed)
+    // The old "seen" flag was just tapping Next. Preserve the cursor, not unverified completion.
+    var passed by remember { mutableStateOf(prefs.getStringSet("checked_v2", emptySet()).orEmpty().toSet()) }
+    var done by remember { mutableStateOf(false) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val index = coreLessonResume(lines, cursor, passed)
     val line = lines[index]
-    val voice = rememberWordPronouncer()
+    val question = remember(snapshot, line) { dictionaryDrillQuestion(snapshot, line.word, line.meaning, line.sentence) }
     val scope = rememberCoroutineScope()
-    var reveal by remember(line.word) { mutableStateOf(false) }
-    val scroll = rememberScrollState()
     fun jump(to: Int) {
-        voice.stop()
+        attempt++
         cursor = lines[to].word
         prefs.edit().putString("cursor", cursor).apply()
     }
-    LaunchedEffect(line.word) { scroll.scrollTo(0); voice.stop() }
     Column(modifier.fillMaxWidth().testTag("core360_lesson_page"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("360 高频词 · 跟读课", style = MaterialTheme.typography.titleLarge)
-        if (lines.size < 360) Text("本机可学 ${lines.size}/360 词；同步 English 后补齐其余词。",
+        val checkedCount = lines.count { it.word in passed }
+        Text("第 ${index / 12 + 1} 课 · ${index % 12 + 1}/${minOf(12, lines.size - index / 12 * 12)} · 通过 $checkedCount/${lines.size}",
             style = MaterialTheme.typography.labelMedium)
-        Text("第 ${index / 12 + 1} 课 · 本课 ${index % 12 + 1}/${minOf(12, lines.size - index / 12 * 12)} · 已练 ${lines.count { it.word in completed }}/360",
-            style = MaterialTheme.typography.labelMedium)
-        LinearProgressIndicator(progress = { (index + 1f) / lines.size }, modifier = Modifier.fillMaxWidth())
-        if (doneAt == lines.size) {
-            Text("这一轮练完了", style = MaterialTheme.typography.headlineSmall)
-            Button(onClick = { doneAt = 0; jump(0) }) { Text("从第一课重听") }
-            return@Column
-        }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(line.word, style = MaterialTheme.typography.labelLarge)
-            if (line.sentence != null) {
-                Text(line.sentence, style = MaterialTheme.typography.headlineMedium)
-                Button(onClick = { voice.speak(line.sentence, "en") }) { Text("听完整句") }
-                Text("听一句，跟读一句。不需要改成你自己的句子。", style = MaterialTheme.typography.bodyMedium)
-            } else {
-                Text(line.word, style = MaterialTheme.typography.headlineMedium)
-                Button(onClick = { voice.speak(line.word, "en") }) { Text("听单词") }
-                Text("词库没有这词的例句，先听单词再看英英解释。", style = MaterialTheme.typography.bodyMedium)
-            }
-            TextButton(onClick = { reveal = !reveal }) { Text(if (reveal) "收起英英解释" else "没听懂？看英英解释") }
-            if (reveal) {
-                var selected by remember(line.word) { mutableStateOf("") }
-                DictionaryLinkedText(line.meaning) { selected = it }
-                if (selected.isNotBlank()) TextButton(onClick = { voice.stop(); onLookup(selected) }) { Text("查 ${selected} ↗") }
-            }
-            voice.message?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = { jump(index - 1) }, enabled = index > 0) { Text("上一词") }
-            Button(onClick = {
-                if (line.word !in completed) {
-                    completed = completed + line.word
-                    prefs.edit().putStringSet("seen", completed).apply()
+        LinearProgressIndicator(progress = { checkedCount.toFloat() / lines.size }, modifier = Modifier.fillMaxWidth())
+        if (lines.size < 360) Text("当前可练 ${lines.size} 词，剩余随 English 词包同步。", style = MaterialTheme.typography.labelSmall)
+        when {
+            done -> {
+                Text("这一轮结束", style = MaterialTheme.typography.headlineSmall)
+                Text("已独立通过 $checkedCount 词；看过答案的词没有算作通过。")
+                Button(onClick = { done = false; jump(lines.indexOfFirst { it.word !in passed }.coerceAtLeast(0)) }) {
+                    Text(if (checkedCount == lines.size) "再练一轮" else "练未通过的词")
                 }
-                scope.launch(Dispatchers.IO) { store.recordCore360Practice(line.word) }
-                if (index < lines.lastIndex) jump(index + 1)
-                else {
-                    voice.stop()
-                    cursor = ""
-                    prefs.edit().remove("cursor").apply()
-                    doneAt = lines.size
+            }
+            question == null -> {
+                Text("这词的练习数据不完整。")
+                TextButton(onClick = { if (index < lines.lastIndex) jump(index + 1) else done = true }) { Text("跳过") }
+            }
+            else -> key(attempt, line.word) {
+                WordListeningMeaningDrill(question, Modifier.weight(1f),
+                    onBack = if (index > 0) ({ jump(index - 1) }) else null,
+                    definitionFor = { drillDefinition(snapshot, it) },
+                    onPassed = {
+                        if (line.word !in passed) {
+                            // Pin the visible word until Next, including on the first unsaved screen.
+                            cursor = line.word
+                            passed = passed + line.word
+                            prefs.edit().putString("cursor", cursor).putStringSet("checked_v2", passed).apply()
+                            scope.launch(Dispatchers.IO) { store.recordCore360Practice(line.word) }
+                        }
+                    },
+                ) {
+                    if (index < lines.lastIndex) jump(index + 1)
+                    else {
+                        prefs.edit().remove("cursor").apply()
+                        done = true
+                    }
                 }
-            }, modifier = Modifier.testTag("core360_lesson_next")) { Text("跟读完 · 下一词") }
+            }
         }
     }
 }

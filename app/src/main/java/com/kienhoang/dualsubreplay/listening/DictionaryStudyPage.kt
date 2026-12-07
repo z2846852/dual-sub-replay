@@ -197,7 +197,7 @@ internal fun DictionaryStudyPage(
         scroll.scrollTo(0)
         if (!finished && !showOriginal && !offlinePanel) {
             if (mode == "speaking" && autoFollow) card?.let { startFollow(it) }
-            else if (auto && mode != "speaking") card?.let { say(it.word) }
+            else if (auto && mode != "speaking" && (mode != "listening" || isOriginalLtwfGoal(tab.goalId))) card?.let { say(it.word) }
         }
     }
     if (showOriginal) OriginalLessonDialog(originalGroup) { showOriginal = false }
@@ -236,6 +236,20 @@ internal fun DictionaryStudyPage(
         Text(if (mode == "review") "${queue.size} remaining" else "$position / ${cards.size}" +
             if (current.detail.isNotBlank()) " · " + current.detail else "", style = MaterialTheme.typography.labelMedium)
         LinearProgressIndicator(progress = { position.toFloat() / cards.size }, modifier = Modifier.fillMaxWidth())
+        if (mode == "listening" && !isOriginalLtwfGoal(tab.goalId)) {
+            val question = remember(current, snapshot) {
+                dictionaryDrillQuestion(snapshot, current.word, current.meaning, current.examples.firstOrNull())
+            }
+            if (question != null) {
+                key(current.id) {
+                    WordListeningMeaningDrill(question, Modifier.weight(1f),
+                        onBack = if (index > 0) ({ advance(-1) }) else null,
+                        definitionFor = { drillDefinition(snapshot, it) },
+                    ) { advance() }
+                }
+                return@Column
+            }
+        }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

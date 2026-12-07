@@ -1,6 +1,14 @@
-name: Android verification (manual)
+name: Android verification
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android.yml'
+      - 'app/src/main/java/**/Core360Lesson.kt'
+      - 'app/src/main/java/**/WordListeningMeaningDrill.kt'
+      - 'app/src/main/java/**/DictionaryStudyPage.kt'
+      - 'app/src/test/java/**/Core360LessonTest.kt'
   workflow_dispatch:
     inputs:
       emulator:
