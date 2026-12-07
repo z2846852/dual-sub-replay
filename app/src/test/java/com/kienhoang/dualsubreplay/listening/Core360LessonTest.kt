@@ -67,6 +67,71 @@ class Core360LessonTest {
         assertFalse(wordDrillMatch("help", " . ,  "))
     }
 
+    @Test fun fixedRosterKeepsAll360PositionsEvenWithoutDictionary() {
+        val roster = core360Roster()
+        assertEquals(360, roster.size)
+        assertEquals(360, roster.distinct().size)
+        assertEquals(coreStarterLines.map { it.word }, roster.take(36))
+        assertEquals(36, core360Lines(DictionarySnapshot.Empty).size)
+    }
+
+    @Test fun gridStatusDistinguishesNewWrongFirstPassAndCorrection() {
+        val q = checkNotNull(dictionaryDrillQuestion(DictionarySnapshot.Empty, "help", "To make things easier.", null))
+        val fresh = WordDrillState()
+        val matched = fresh.input(q, "help")
+        val wrong = matched.choose(q, q.options.first { it != q.meaning })
+        assertEquals(Core360Status.NEW, core360Status(fresh))
+        assertEquals(Core360Status.NEW, core360Status(matched))
+        assertEquals(Core360Status.RED, core360Status(wrong))
+        assertEquals(Core360Status.RED, core360Status(matched.copy(revealed = true)))
+        assertEquals(Core360Status.GREEN, core360Status(matched.choose(q, q.meaning)))
+        assertEquals(Core360Status.YELLOW, core360Status(wrong.choose(q, q.meaning)))
+        assertEquals(Core360Status.NEW, core360Status(wrong.resetChoices()))
+        assertEquals(Core360Status.GREEN, core360Status(null, legacyPassed = true))
+    }
+
+    @Test fun dictionaryRefreshDoesNotChangeSavedQuestionOptionsOrOrder() {
+        val q = WordListeningQuestion("help", "Right meaning", "Help me.", listOf("Wrong", "Right meaning", "Other", "Last"))
+        val attempt = WordDrillAttempt("help", WordDrillState().input(q, "help").choose(q, q.meaning))
+        val raw = attempt.encode(q)
+        assertEquals(q, WordDrillAttempt.restoreQuestion(raw, "help"))
+        assertEquals(attempt, WordDrillAttempt.decode(raw, q))
+        assertNull(WordDrillAttempt.restoreQuestion(raw, "hear"))
+    }
+
+    @Test fun priorAnswerRestoresBothChecksAndWrongChoices() {
+        val q = checkNotNull(dictionaryDrillQuestion(DictionarySnapshot.Empty, "help", "To make things easier.", null))
+        val wrong = q.options.first { it != q.meaning }
+        val state = WordDrillState().input(q, " Help. ").choose(q, wrong).choose(q, q.meaning)
+        val saved = WordDrillAttempt(" Help. ", state)
+        val restored = WordDrillAttempt.decode(saved.encode(), q)
+        assertEquals(saved, restored)
+        assertTrue(restored.state.recalled)
+        assertEquals(q.meaning, restored.state.selected)
+        assertEquals(1, restored.state.correctCount)
+        assertEquals(1, restored.state.wrongCount)
+    }
+
+    @Test fun resetChoicesKeepsSpellingAndClearsAccidentalChoices() {
+        val q = checkNotNull(dictionaryDrillQuestion(DictionarySnapshot.Empty, "help", "To make things easier.", null))
+        val wrong = q.options.first { it != q.meaning }
+        val before = WordDrillState().input(q, "help").choose(q, wrong)
+        assertEquals(before, before.choose(q, wrong))
+        val reset = before.resetChoices()
+        assertTrue(reset.recalled)
+        assertTrue(reset.canChoose)
+        assertEquals(0, reset.correctCount)
+        assertEquals(0, reset.wrongCount)
+        assertTrue(reset.choose(q, q.meaning).passed)
+        assertEquals(WordDrillState(), WordDrillState(revealed = true).resetChoices())
+    }
+
+    @Test fun missingOrCorruptHistoryDoesNotFabricateAnswer() {
+        val q = checkNotNull(dictionaryDrillQuestion(DictionarySnapshot.Empty, "help", "To make things easier.", null))
+        assertEquals(WordDrillAttempt(), WordDrillAttempt.decode(null, q))
+        assertEquals(WordDrillAttempt(), WordDrillAttempt.decode("broken", q))
+    }
+
     @Test fun followAlongCountsAsActivityNotAsReview() {
         val event=org.json.JSONObject().put("id","test-id").put("type","core360_follow")
             .put("item_id","core360:leave").put("created_at","2026-12-06T10:00:00+08:00")

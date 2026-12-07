@@ -2,6 +2,17 @@ package com.kienhoang.dualsubreplay.listening
 
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -60,9 +71,45 @@ know|I don't know the answer.|To have information in your mind.
     Core360Line(word, sentence, meaning)
 }.toList()
 
+// Published English/core360 roster. Retain the existing 36 starter positions when migrating.
+private val core360PublishedMembers = """
+the be and of to a in have it you he for they not that we on with
+this i do as at she but from by will or say go so all if one would
+about can which there know more get who like when think make time see what up some other
+out good people year take no well because very just come could work use than now then also
+into only look want give first new way find over any after day where thing most should need
+much right how back mean even may here many such last child tell really call before company through
+down show life man change place long between feel too still problem write same lot great try leave
+number both own part point little help ask meet start talk something put another become interest country old
+each school late high different off next end live why while world week play might must home never
+include course house report group case woman around book family seem let again kind keep hear system every
+question during always big set small study follow begin important since run under turn few bring early hand
+state move money fact however area provide name read friend month large business without information open order government
+word issue market pay build hold service against believe second though yes love increase job plan result away
+example happen offer young close program lead buy understand thank far today hour student face hope idea cost
+less room until reason form spend head car learn level person experience once member enough bad city night
+able support whether line present side quite although sure term least age low speak within process public often
+train possible actually rather view together consider price parent hard party local control already concern product lose story
+almost continue stand whole yet rate care expect effect sort ever anything cause fall deal water send allow
+soon watch base probably suggest past power test visit center grow nothing return mother walk matter mind value
+office record stay force stop several light develop remember bit share real answer sit figure letter decide language
+""".trim().split(' ', '\n').filter { it.isNotBlank() }
+internal fun core360Roster(): List<String> =
+    (coreStarterLines.map { it.word } + core360PublishedMembers).distinct().also { require(it.size == 360) }
+
+internal enum class Core360Status(val label: String) {
+    NEW("未作答"), GREEN("首次通过"), RED("未通过"), YELLOW("纠错后通过")
+}
+internal fun core360Status(state: WordDrillState?, legacyPassed: Boolean = false): Core360Status = when {
+    state == null -> if (legacyPassed) Core360Status.GREEN else Core360Status.NEW
+    state.selected != null -> if (state.wrong.isEmpty()) Core360Status.GREEN else Core360Status.YELLOW
+    state.wrong.isNotEmpty() || state.revealed -> Core360Status.RED
+    else -> Core360Status.NEW
+}
+
 internal fun core360Lines(snapshot: DictionarySnapshot): List<Core360Line> {
     val covered = coreStarterLines.map { it.word }.toSet()
-    val members = snapshot.goals.firstOrNull { it.id == CORE_360_GOAL }?.members.orEmpty().distinct()
+    val members = core360Roster()
     return coreStarterLines + members.filterNot { it in covered }.mapNotNull { word ->
         val entry = snapshot.lookup(word).firstOrNull() ?: return@mapNotNull null
         val sense = entry.senses.firstOrNull() ?: return@mapNotNull null
@@ -84,6 +131,7 @@ internal fun Core360LessonDialog(
     val context = LocalContext.current
     var loaded by remember(snapshot) { mutableStateOf(snapshot) }
     var cachedError by remember { mutableStateOf(false) }
+    var lookupWord by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(context, snapshot) {
         if (snapshot == null) {
             loaded = withContext(Dispatchers.IO) {
@@ -112,71 +160,138 @@ internal fun Core360LessonDialog(
                     Text("正在读取离线词包…")
                 } else {
                     if (cachedError) Text("离线词包读取失败，仍可练内置词。", style = MaterialTheme.typography.labelMedium)
-                    Core360LessonPage(current, store, Modifier.weight(1f))
+                    Core360LessonPage(current, store, Modifier.weight(1f), onLookupWord = { lookupWord = it })
                 }
             }
         }
     }
+    lookupWord?.let { word ->
+        DictionaryWorkspaceDialog(store, revision = 0, initialWord = word, onClose = { lookupWord = null })
+    }
 }
 
 @Composable
-private fun Core360LessonPage(snapshot: DictionarySnapshot, store: ListeningStore, modifier: Modifier = Modifier) {
+private fun Core360LessonPage(
+    snapshot: DictionarySnapshot,
+    store: ListeningStore,
+    modifier: Modifier = Modifier,
+    onLookupWord: (String) -> Unit,
+) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("core360_sentence_lesson", Context.MODE_PRIVATE) }
-    val lines = remember(snapshot) { core360Lines(snapshot) }
-    var cursor by remember { mutableStateOf(prefs.getString("cursor", "").orEmpty()) }
-    // The old "seen" flag was just tapping Next. Preserve the cursor, not unverified completion.
-    var passed by remember { mutableStateOf(prefs.getStringSet("checked_v2", emptySet()).orEmpty().toSet()) }
-    var done by remember { mutableStateOf(false) }
-    var attempt by remember { mutableIntStateOf(0) }
-    val index = coreLessonResume(lines, cursor, passed)
-    val line = lines[index]
-    val question = remember(snapshot, line) { dictionaryDrillQuestion(snapshot, line.word, line.meaning, line.sentence) }
+    val roster = remember { core360Roster() }
+    val lines = remember(snapshot) { core360Lines(snapshot).associateBy { it.word } }
+    fun attemptKey(word: String) = "answer_v1:" + word
+    // A fixed word ID, not a transient composition or changing list index, owns each saved card.
+    val records = remember(prefs) {
+        mutableStateMapOf<String, Pair<WordListeningQuestion, WordDrillAttempt>>().apply {
+            for (word in roster) {
+                val raw = prefs.getString(attemptKey(word), null)
+                val q = WordDrillAttempt.restoreQuestion(raw, word) ?: continue
+                put(word, q to WordDrillAttempt.decode(raw, q))
+            }
+        }
+    }
+    var legacyPassed by remember { mutableStateOf(prefs.getStringSet("checked_v2", emptySet()).orEmpty().toSet()) }
+    fun status(word: String) = core360Status(records[word]?.second?.state, word in legacyPassed)
+    fun completed(word: String) = status(word) in setOf(Core360Status.GREEN, Core360Status.YELLOW)
+    var cursor by remember {
+        mutableStateOf(prefs.getString("cursor", null)?.takeIf { it in roster }
+            ?: roster.firstOrNull { !completed(it) } ?: roster.first())
+    }
+    var visit by remember { mutableIntStateOf(0) }
+    val index = roster.indexOf(cursor).coerceAtLeast(0)
+    val word = roster[index]
+    val line = lines[word]
+    val question = remember(snapshot, word, visit) {
+        records[word]?.first ?: line?.let { dictionaryDrillQuestion(snapshot, it.word, it.meaning, it.sentence) }
+    }
     val scope = rememberCoroutineScope()
     fun jump(to: Int) {
-        attempt++
-        cursor = lines[to].word
+        if (to !in roster.indices) return
+        visit++
+        cursor = roster[to]
         prefs.edit().putString("cursor", cursor).apply()
     }
-    Column(modifier.fillMaxWidth().testTag("core360_lesson_page"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val checkedCount = lines.count { it.word in passed }
-        Text("第 ${index / 12 + 1} 课 · ${index % 12 + 1}/${minOf(12, lines.size - index / 12 * 12)} · 通过 $checkedCount/${lines.size}",
-            style = MaterialTheme.typography.labelMedium)
-        LinearProgressIndicator(progress = { checkedCount.toFloat() / lines.size }, modifier = Modifier.fillMaxWidth())
-        if (lines.size < 360) Text("当前可练 ${lines.size} 词，剩余随 English 词包同步。", style = MaterialTheme.typography.labelSmall)
-        when {
-            done -> {
-                Text("这一轮结束", style = MaterialTheme.typography.headlineSmall)
-                Text("已独立通过 $checkedCount 词；看过答案的词没有算作通过。")
-                Button(onClick = { done = false; jump(lines.indexOfFirst { it.word !in passed }.coerceAtLeast(0)) }) {
-                    Text(if (checkedCount == lines.size) "再练一轮" else "练未通过的词")
+    fun save(q: WordListeningQuestion, answer: WordDrillAttempt) {
+        val previouslyCompleted = completed(word)
+        cursor = word
+        records[word] = q to answer
+        legacyPassed = legacyPassed - word
+        prefs.edit().putString("cursor", cursor).putStringSet("checked_v2", legacyPassed)
+            .putString(attemptKey(word), answer.encode(q)).apply()
+        if (!previouslyCompleted && completed(word)) scope.launch(Dispatchers.IO) { store.recordCore360Practice(word) }
+    }
+    val green = roster.count { status(it) == Core360Status.GREEN }
+    val red = roster.count { status(it) == Core360Status.RED }
+    val yellow = roster.count { status(it) == Core360Status.YELLOW }
+    Column(modifier.fillMaxWidth().testTag("core360_lesson_page"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("第 ${index + 1}/360 词 · 第 ${index / 12 + 1} 课",
+            style = MaterialTheme.typography.labelMedium, modifier = Modifier.testTag("core360_position"))
+        if (question == null) {
+            Column(Modifier.weight(1f)) {
+                Text("该词的离线词条尚未同步。")
+                Row {
+                    TextButton(enabled = index > 0, onClick = { jump(index - 1) }) { Text("上一词") }
+                    TextButton(enabled = index < roster.lastIndex, onClick = { jump(index + 1) }) { Text("下一词") }
                 }
             }
-            question == null -> {
-                Text("这词的练习数据不完整。")
-                TextButton(onClick = { if (index < lines.lastIndex) jump(index + 1) else done = true }) { Text("跳过") }
-            }
-            else -> key(attempt, line.word) {
+        } else key(visit, word) {
+            Column(Modifier.weight(1f)) {
+                if (word in legacyPassed && records[word] == null)
+                    Text("旧版仅保留通过记录，原选项无法恢复。", style = MaterialTheme.typography.labelSmall)
                 WordListeningMeaningDrill(question, Modifier.weight(1f),
+                    savedAttempt = records[word]?.second,
+                    onAttemptChanged = { answer -> save(question, answer) },
+                    onLookupWord = onLookupWord,
                     onBack = if (index > 0) ({ jump(index - 1) }) else null,
                     definitionFor = { drillDefinition(snapshot, it) },
-                    onPassed = {
-                        if (line.word !in passed) {
-                            // Pin the visible word until Next, including on the first unsaved screen.
-                            cursor = line.word
-                            passed = passed + line.word
-                            prefs.edit().putString("cursor", cursor).putStringSet("checked_v2", passed).apply()
-                            scope.launch(Dispatchers.IO) { store.recordCore360Practice(line.word) }
-                        }
-                    },
-                ) {
-                    if (index < lines.lastIndex) jump(index + 1)
-                    else {
-                        prefs.edit().remove("cursor").apply()
-                        done = true
-                    }
-                }
+                    onNext = { if (index < roster.lastIndex) jump(index + 1) }
+                )
             }
+        }
+        HorizontalDivider()
+        Text("通过 ${green + yellow}/360 · 绿 $green · 红 $red · 黄 $yellow · 未做 ${360 - green - red - yellow}",
+            style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("core360_summary"))
+        LinearProgressIndicator(progress = { (green + yellow) / 360f }, modifier = Modifier.fillMaxWidth())
+        Core360ProgressGrid(roster.map(::status), index, ::jump)
+        if (green + yellow == 360) Text("360 词首次训练已完成。复习请进入独立记忆曲线。",
+            style = MaterialTheme.typography.labelSmall)
+        else if (lines.size < 360) Text("离线可练 ${lines.size}/360 词；未同步词仍保留固定位置。",
+            style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun Core360ProgressGrid(statuses: List<Core360Status>, current: Int, onSelect: (Int) -> Unit) {
+    val gridState = rememberLazyGridState()
+    val dark = MaterialTheme.colorScheme.background.luminance() < .45f
+    val green = if (dark) Color(0xFF83E5A4) else Color(0xFF25864D)
+    val yellow = if (dark) Color(0xFFEAC34A) else Color(0xFFB88900)
+    val gray = MaterialTheme.colorScheme.surfaceVariant
+    val red = MaterialTheme.colorScheme.error
+    val outline = MaterialTheme.colorScheme.onSurface
+    val shape = RoundedCornerShape(3.dp)
+    LaunchedEffect(current) {
+        if (gridState.layoutInfo.visibleItemsInfo.none { it.index == current })
+            gridState.scrollToItem((current / 20) * 20)
+    }
+    LazyVerticalGrid(columns = GridCells.Fixed(20), state = gridState,
+        modifier = Modifier.fillMaxWidth().height(136.dp).testTag("core360_progress_grid"),
+        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        items(statuses.size, key = { it }) { i ->
+            val status = statuses[i]
+            val color = when (status) {
+                Core360Status.GREEN -> green
+                Core360Status.YELLOW -> yellow
+                Core360Status.RED -> red
+                Core360Status.NEW -> gray
+            }
+            Box(Modifier.fillMaxWidth().height(15.dp).background(color, shape)
+                .border(if (i == current) 2.dp else 0.dp, outline, shape)
+                .clickable { onSelect(i) }
+                .semantics { contentDescription = "第 ${i + 1} 词：${status.label}" }
+                .testTag("core360_dot_${i + 1}"))
         }
     }
 }

@@ -78,12 +78,53 @@ internal data class WordDrillState(
     val canAdvance get() = selected != null || revealed
     val advanceAutomatically get() = selected != null && !revealed
     val passed get() = advanceAutomatically && wrong.isEmpty()
+    val correctCount get() = if (selected != null) 1 else 0
+    val wrongCount get() = wrong.size
+    fun resetChoices(): WordDrillState = copy(revealed = false, wrong = emptySet(), selected = null)
     fun input(question: WordListeningQuestion, value: String): WordDrillState =
         if (recalled || revealed || !wordDrillMatch(question.word, value)) this else copy(recalled = true)
     fun choose(question: WordListeningQuestion, choice: String): WordDrillState =
-        if (!canChoose || choice !in question.options) this
+        if (!canChoose || choice !in question.options || choice in wrong) this
         else if (choice == question.meaning) copy(selected = choice)
         else copy(wrong = wrong + choice)
+}
+
+/** Saved answer screen; navigation itself must never create a new answer or auto-advance. */
+internal data class WordDrillAttempt(val typed: String = "", val state: WordDrillState = WordDrillState()) {
+    fun encode(question: WordListeningQuestion? = null): String = org.json.JSONObject()
+        .put("typed", typed).put("recalled", state.recalled).put("revealed", state.revealed)
+        .put("wrong", org.json.JSONArray(state.wrong.toList())).put("selected", state.selected ?: "")
+        .apply { if (question != null) put("question", org.json.JSONObject()
+            .put("word", question.word).put("meaning", question.meaning)
+            .put("sentence", question.sentence ?: org.json.JSONObject.NULL)
+            .put("options", org.json.JSONArray(question.options))) }
+        .toString()
+
+    companion object {
+        fun restoreQuestion(raw: String?, word: String): WordListeningQuestion? = runCatching {
+            val q = org.json.JSONObject(raw ?: "").getJSONObject("question")
+            val options = q.getJSONArray("options")
+            val choices = (0 until options.length()).map { options.getString(it) }
+            val meaning = q.getString("meaning")
+            require(q.getString("word") == word && choices.size == 4 && choices.distinct().size == 4 &&
+                choices.all { it.isNotBlank() } && meaning in choices)
+            WordListeningQuestion(word, meaning, q.optString("sentence").takeIf { !q.isNull("sentence") }, choices)
+        }.getOrNull()
+
+        fun decode(raw: String?, question: WordListeningQuestion): WordDrillAttempt {
+            if (raw.isNullOrBlank()) return WordDrillAttempt()
+            return runCatching {
+                val j = org.json.JSONObject(raw)
+                val typed = j.optString("typed").take(240)
+                val recalled = j.optBoolean("recalled") && wordDrillMatch(question.word, typed)
+                val wrongArray = j.optJSONArray("wrong")
+                val wrong = (0 until (wrongArray?.length() ?: 0)).mapNotNull { wrongArray?.optString(it) }
+                    .filter { it in question.options && it != question.meaning }.toSet()
+                val selected = j.optString("selected").takeIf { recalled && it == question.meaning && it in question.options }
+                WordDrillAttempt(typed, WordDrillState(recalled, j.optBoolean("revealed"), if (recalled) wrong else emptySet(), selected))
+            }.getOrDefault(WordDrillAttempt())
+        }
+    }
 }
 
 @Composable
@@ -94,13 +135,24 @@ internal fun WordListeningMeaningDrill(
     definitionFor: (String) -> String?,
     onPassed: () -> Unit = {},
     playReference: ((String, (Boolean) -> Unit) -> Unit)? = null,
+    savedAttempt: WordDrillAttempt? = null,
+    onAttemptChanged: ((WordDrillAttempt) -> Unit)? = null,
+    onLookupWord: ((String) -> Unit)? = null,
     onNext: () -> Unit,
 ) {
     val voice = rememberWordPronouncer()
-    var state by remember(question) { mutableStateOf(WordDrillState()) }
+    var state by remember(question) { mutableStateOf(savedAttempt?.state ?: WordDrillState()) }
     var message by remember(question) { mutableStateOf("") }
-    var typed by remember(question) { mutableStateOf("") }
+    var typed by remember(question) { mutableStateOf(savedAttempt?.typed.orEmpty()) }
+    var shouldAdvance by remember(question) { mutableStateOf(false) }
+    val keepHistory = onAttemptChanged != null
+    fun saveAttempt() { onAttemptChanged?.invoke(WordDrillAttempt(typed, state)) }
     var lookupPath by remember(question) { mutableStateOf(emptyList<String>()) }
+    fun lookupWord(word: String) {
+        shouldAdvance = false
+        voice.stop()
+        if (onLookupWord != null) onLookupWord(word) else lookupPath = listOf(word)
+    }
     val lookup = lookupPath.lastOrNull()
     if (lookup != null) {
         val definition = definitionFor(lookup)
@@ -134,13 +186,16 @@ internal fun WordListeningMeaningDrill(
         keyboard?.hide()
     }
     LaunchedEffect(question) {
-        listen()
         scroll.scrollTo(0)
-        withFrameNanos { }
-        answerFocus.requestFocus()
-        keyboard?.show()
+        if (!state.recalled && !state.revealed) {
+            listen()
+            withFrameNanos { }
+            answerFocus.requestFocus()
+            keyboard?.show()
+        }
     }
-    PracticeAdvanceAfterFeedback(question, state.advanceAutomatically) {
+    PracticeAdvanceAfterFeedback(question, shouldAdvance) {
+        shouldAdvance = false
         voice.stop()
         onNext()
     }
@@ -149,7 +204,7 @@ internal fun WordListeningMeaningDrill(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (state.selected != null) "词义正确" else if (state.recalled || state.revealed) "选英文释义" else "听音，输入单词",
                     Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = ::listen, enabled = !state.advanceAutomatically,
+                TextButton(onClick = ::listen, enabled = !shouldAdvance,
                     modifier = Modifier.testTag("word_drill_listen")) { Text("重听") }
             }
             PracticeRecallInput(
@@ -162,6 +217,7 @@ internal fun WordListeningMeaningDrill(
                         state = updated
                         hideKeyboard()
                     }
+                    saveAttempt()
                 },
                 singleLine = true, readOnly = state.recalled || state.revealed,
                 modifier = Modifier.fillMaxWidth().focusRequester(answerFocus).testTag("word_drill_input"),
@@ -177,41 +233,74 @@ internal fun WordListeningMeaningDrill(
                 question.options.forEachIndexed { index, choice ->
                     val right = choice == question.meaning && (state.selected != null || state.revealed)
                     val wrong = choice in state.wrong
-                    OutlinedButton(onClick = {
+                    fun choose() {
                         val updated = state.choose(question, choice)
                         val justPassed = updated.passed && !state.passed
                         state = updated
+                        saveAttempt()
+                        shouldAdvance = updated.advanceAutomatically
                         if (justPassed) onPassed()
-                    },
-                        enabled = state.canChoose && !wrong,
-                        border = if (right) BorderStroke(2.dp, correctColor) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth().testTag("word_drill_option_$index")) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(listOf("A", "B", "C", "D")[index], color = if (right) correctColor else Color.Unspecified)
-                            Text(choice, Modifier.weight(1f), color = if (right) correctColor else Color.Unspecified)
-                            if (right || wrong) Text(if (right) "✓" else "×", color = if (right) correctColor else MaterialTheme.colorScheme.error)
+                    }
+                    val choiceBorder = if (right) BorderStroke(2.dp, correctColor) else if (wrong)
+                        BorderStroke(2.dp, MaterialTheme.colorScheme.error) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    if (onLookupWord == null) {
+                        OutlinedButton(onClick = ::choose, enabled = state.canChoose && !wrong,
+                            border = choiceBorder, modifier = Modifier.fillMaxWidth().testTag("word_drill_option_$index")) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(listOf("A", "B", "C", "D")[index], color = if (right) correctColor else Color.Unspecified)
+                                Text(choice, Modifier.weight(1f), color = if (right) correctColor else Color.Unspecified)
+                                if (right || wrong) Text(if (right) "✓" else "×", color = if (right) correctColor else MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    } else {
+                        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small, border = choiceBorder) {
+                            Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = ::choose, enabled = state.canChoose && !wrong,
+                                    modifier = Modifier.testTag("word_drill_option_$index"),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                    Text(listOf("A", "B", "C", "D")[index], color = if (right) correctColor else if (wrong) MaterialTheme.colorScheme.error else Color.Unspecified)
+                                }
+                                Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
+                                    DictionaryLinkedText(choice, ::lookupWord)
+                                }
+                                if (right || wrong) Text(if (right) "✓" else "×",
+                                    color = if (right) correctColor else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(horizontal = 8.dp))
+                            }
                         }
                     }
                 }
                 if (state.wrong.isNotEmpty() && !state.canAdvance) Text("这项不对，再选一次。", style = MaterialTheme.typography.bodySmall)
-                if (!state.advanceAutomatically) {
+                if (keepHistory) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("本次词义：正确 ${state.correctCount} · 错误 ${state.wrongCount}",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f).testTag("word_drill_counts"))
+                        TextButton(enabled = state.canAdvance || state.wrong.isNotEmpty(), onClick = {
+                            shouldAdvance = false
+                            state = state.resetChoices()
+                            saveAttempt()
+                        }, modifier = Modifier.testTag("word_drill_reset_choices")) { Text("重置选项") }
+                    }
+                }
+                if (!shouldAdvance) {
                     question.sentence?.let {
-                        Text(it, style = MaterialTheme.typography.bodyMedium)
+                        if (onLookupWord != null) DictionaryLinkedText(it, ::lookupWord) else Text(it, style = MaterialTheme.typography.bodyMedium)
                         TextButton(onClick = { voice.speak(it, "en") }) { Text("听例句") }
                     }
                 }
                 if (state.revealed) {
                     Text("看答案不计入独立通过。", style = MaterialTheme.typography.labelLarge)
-                    DictionaryLinkedText(question.meaning) { word -> voice.stop(); lookupPath = listOf(word) }
+                    DictionaryLinkedText(question.meaning, ::lookupWord)
                 }
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            if (onBack != null) TextButton(enabled = !state.advanceAutomatically, onClick = { voice.stop(); onBack() }) { Text("上一词") }
+            if (onBack != null) TextButton(enabled = keepHistory || !shouldAdvance, onClick = { shouldAdvance = false; voice.stop(); onBack() }, modifier = Modifier.testTag("word_drill_back")) { Text("上一词") }
             if (!state.canAdvance) TextButton(onClick = {
-                state = state.copy(revealed = true); hideKeyboard()
+                state = state.copy(revealed = true); saveAttempt(); hideKeyboard()
             }) { Text("看答案") }
-            else if (state.revealed) Button(onClick = { voice.stop(); onNext() }, modifier = Modifier.testTag("word_drill_next")) {
+            else if (state.revealed || keepHistory) Button(onClick = { shouldAdvance = false; voice.stop(); onNext() }, modifier = Modifier.testTag("word_drill_next")) {
                 Text("继续")
             }
         }

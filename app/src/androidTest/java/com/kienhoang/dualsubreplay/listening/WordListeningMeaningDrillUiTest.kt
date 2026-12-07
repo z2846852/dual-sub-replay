@@ -20,6 +20,26 @@ import org.junit.Test
 class WordListeningMeaningDrillUiTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun restoredCorrectAnswerStaysOnScreenAndResetKeepsSpelling() {
+        val q = WordListeningQuestion("help", "Right meaning", null, listOf("Wrong meaning", "Right meaning", "Other meaning", "Last meaning"))
+        val state = WordDrillState().input(q, "help").choose(q, "Wrong meaning").choose(q, "Right meaning")
+        var advances = 0
+        compose.setContent {
+            DualSubTheme {
+                WordListeningMeaningDrill(q, Modifier.fillMaxSize(), definitionFor = { null },
+                    savedAttempt = WordDrillAttempt("help", state), onAttemptChanged = {},
+                    playReference = { _, completed -> completed(true) }, onNext = { advances++ })
+            }
+        }
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.onNodeWithText("词义正确").assertExists()
+        compose.onNodeWithText("本次词义：正确 1 · 错误 1").assertExists()
+        compose.runOnIdle { assertEquals(0, advances) }
+        compose.onNodeWithTag("word_drill_reset_choices").performScrollTo().performClick()
+        compose.onNodeWithText("选英文释义").assertExists()
+        compose.onNodeWithText("本次词义：正确 0 · 错误 0").assertExists()
+    }
+
     @Test fun autoplayTypingUnlocksChoicesOnlyAndCorrectMeaningAdvances() {
         val played = java.util.concurrent.CopyOnWriteArrayList<String>()
         val questions = listOf("help", "hear").map { word ->
