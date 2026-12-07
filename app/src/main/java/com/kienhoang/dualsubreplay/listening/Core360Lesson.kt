@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -246,6 +248,17 @@ private fun Core360LessonPage(
     val green = roster.count { status(it) == Core360Status.GREEN }
     val red = roster.count { status(it) == Core360Status.RED }
     val yellow = roster.count { status(it) == Core360Status.YELLOW }
+    val progress: @Composable () -> Unit = {
+        HorizontalDivider()
+        Text("通过 ${green + yellow}/360 · 绿 $green · 红 $red · 黄 $yellow · 未做 ${360 - green - red - yellow}",
+            style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("core360_summary"))
+        LinearProgressIndicator(progress = { (green + yellow) / 360f }, modifier = Modifier.fillMaxWidth())
+        Core360ProgressGrid(roster.map(::status), index, ::jump)
+        if (green + yellow == 360) Text("360 词首次训练已完成。复习请进入独立记忆曲线。",
+            style = MaterialTheme.typography.labelSmall)
+        else if (lines.size < 360) Text("离线可练 ${lines.size}/360 词；未同步词仍保留固定位置。",
+            style = MaterialTheme.typography.labelSmall)
+    }
     Column(modifier.fillMaxWidth().testTag("core360_lesson_page"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val reviewing = word != resume
         val passedAtEntry = remember(word, visit) { completed(word) && records[word] != null }
@@ -257,13 +270,15 @@ private fun Core360LessonPage(
         if (passedAtEntry) Text("历史答题回看", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.primary)
         if (question == null) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text("该词的离线词条尚未同步。")
                 Row {
                     TextButton(enabled = index > 0, onClick = { jump(index - 1) }) { Text("上一词") }
                     TextButton(enabled = index < roster.lastIndex || reviewing,
                         onClick = { continueFrom(unavailableOrRevealed = true) }) { Text(if (reviewing) "回到续做" else "下一词") }
                 }
+                progress()
             }
         } else key(visit, word) {
             Column(Modifier.weight(1f)) {
@@ -277,19 +292,11 @@ private fun Core360LessonPage(
                     definitionFor = { drillDefinition(snapshot, it) },
                     historyReadOnly = passedAtEntry,
                     nextLabel = if (passedAtEntry || reviewing) "回到续做" else "继续",
+                    afterCard = progress,
                     onNext = { continueFrom(unavailableOrRevealed = true) }
                 )
             }
         }
-        HorizontalDivider()
-        Text("通过 ${green + yellow}/360 · 绿 $green · 红 $red · 黄 $yellow · 未做 ${360 - green - red - yellow}",
-            style = MaterialTheme.typography.labelSmall, modifier = Modifier.testTag("core360_summary"))
-        LinearProgressIndicator(progress = { (green + yellow) / 360f }, modifier = Modifier.fillMaxWidth())
-        Core360ProgressGrid(roster.map(::status), index, ::jump)
-        if (green + yellow == 360) Text("360 词首次训练已完成。复习请进入独立记忆曲线。",
-            style = MaterialTheme.typography.labelSmall)
-        else if (lines.size < 360) Text("离线可练 ${lines.size}/360 词；未同步词仍保留固定位置。",
-            style = MaterialTheme.typography.labelSmall)
     }
 }
 

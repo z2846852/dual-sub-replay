@@ -1,11 +1,19 @@
 package com.kienhoang.dualsubreplay.listening
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -60,6 +68,26 @@ class WordListeningMeaningDrillUiTest {
         compose.onNodeWithText("Leave", useUnmergedTree = true).performScrollTo()
             .performTouchInput { click(center) }
         compose.runOnIdle { assertEquals(setOf("Leave"), saved?.state?.wrong) }
+    }
+
+    @Test fun compactViewportScrollsCardActionsAndProgressTogether() {
+        val q = WordListeningQuestion("help", "Assist", null, listOf("Leave", "Assist", "Move", "Own"))
+        compose.setContent {
+            DualSubTheme {
+                // Model the reduced viewport left by the software keyboard.
+                Box(Modifier.height(150.dp)) {
+                    WordListeningMeaningDrill(q, Modifier.fillMaxSize(), onBack = {},
+                        definitionFor = { null },
+                        savedAttempt = WordDrillAttempt("help", WordDrillState(recalled = true)),
+                        afterCard = { Text("课程进度", Modifier.testTag("progress_probe")) },
+                        onNext = {})
+                }
+            }
+        }
+        for (tag in listOf("word_drill_input", "word_drill_back", "word_drill_reveal", "progress_probe")) {
+            compose.onNode(hasTestTag(tag) and hasAnyAncestor(hasTestTag("word_drill_scroll")),
+                useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        }
     }
 
     @Test fun autoplayTypingUnlocksChoicesOnlyAndCorrectMeaningAdvances() {

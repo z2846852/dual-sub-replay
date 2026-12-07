@@ -153,6 +153,7 @@ internal fun WordListeningMeaningDrill(
     onLookupWord: ((String) -> Unit)? = null,
     historyReadOnly: Boolean = false,
     nextLabel: String = "继续",
+    afterCard: @Composable () -> Unit = {},
     onNext: () -> Unit,
 ) {
     val voice = rememberWordPronouncer()
@@ -214,126 +215,126 @@ internal fun WordListeningMeaningDrill(
         voice.stop()
         onNext()
     }
-    Column(modifier.fillMaxWidth().imePadding(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (state.selected != null) "词义正确" else if (state.recalled || state.revealed) "选英文释义" else "听音，输入单词",
-                    Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = ::listen, enabled = !shouldAdvance,
-                    modifier = Modifier.testTag("word_drill_listen")) { Text("重听") }
-            }
-            PracticeRecallInput(
-                value = if (state.revealed) question.word else typed,
-                onValueChange = { value ->
-                    val bounded = value.take(240)
-                    typed = bounded
-                    val updated = state.input(question, bounded)
-                    if (updated.recalled && !state.recalled) {
-                        state = updated
-                        hideKeyboard()
-                    }
+    Column(modifier.fillMaxWidth().imePadding().testTag("word_drill_scroll").verticalScroll(scroll),
+        verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (state.selected != null) "词义正确" else if (state.recalled || state.revealed) "选英文释义" else "听音，输入单词",
+                Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = ::listen, enabled = !shouldAdvance,
+                modifier = Modifier.testTag("word_drill_listen")) { Text("重听") }
+        }
+        PracticeRecallInput(
+            value = if (state.revealed) question.word else typed,
+            onValueChange = { value ->
+                val bounded = value.take(240)
+                typed = bounded
+                val updated = state.input(question, bounded)
+                if (updated.recalled && !state.recalled) {
+                    state = updated
+                    hideKeyboard()
+                }
+                saveAttempt()
+            },
+            singleLine = true, readOnly = state.recalled || state.revealed,
+            modifier = Modifier.fillMaxWidth().focusRequester(answerFocus).testTag("word_drill_input"),
+            placeholder = "输入听到的词",
+            matched = state.recalled && !state.revealed, matchedStroke = correctColor,
+            onDone = ::hideKeyboard,
+            trailingIcon = { if (state.recalled && !state.revealed) Text("✓", color = correctColor) },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false, keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+        )
+        if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+        if (state.recalled || state.revealed) {
+            if (onLookupWord != null) Text("轻点选答案 · 长按英文查词",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            question.options.forEachIndexed { index, choice ->
+                val right = choice == question.meaning && (state.selected != null || state.revealed)
+                val wrong = choice in state.wrong
+                fun choose() {
+                    val updated = state.choose(question, choice)
+                    val justPassed = updated.passed && !state.passed
+                    state = updated
                     saveAttempt()
-                },
-                singleLine = true, readOnly = state.recalled || state.revealed,
-                modifier = Modifier.fillMaxWidth().focusRequester(answerFocus).testTag("word_drill_input"),
-                placeholder = "输入听到的词",
-                matched = state.recalled && !state.revealed, matchedStroke = correctColor,
-                onDone = ::hideKeyboard,
-                trailingIcon = { if (state.recalled && !state.revealed) Text("✓", color = correctColor) },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false, keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
-            )
-            if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
-            if (state.recalled || state.revealed) {
-                if (onLookupWord != null) Text("轻点选答案 · 长按英文查词",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                question.options.forEachIndexed { index, choice ->
-                    val right = choice == question.meaning && (state.selected != null || state.revealed)
-                    val wrong = choice in state.wrong
-                    fun choose() {
-                        val updated = state.choose(question, choice)
-                        val justPassed = updated.passed && !state.passed
-                        state = updated
+                    shouldAdvance = updated.advanceAutomatically
+                    if (justPassed) onPassed()
+                }
+                val choiceBorder = if (right) BorderStroke(2.dp, correctColor) else if (wrong)
+                    BorderStroke(2.dp, MaterialTheme.colorScheme.error) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                if (onLookupWord == null) {
+                    OutlinedButton(onClick = ::choose, enabled = state.canChoose && !wrong,
+                        border = choiceBorder, modifier = Modifier.fillMaxWidth().testTag("word_drill_option_$index")) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(listOf("A", "B", "C", "D")[index], color = if (right) correctColor else Color.Unspecified)
+                            Text(choice, Modifier.weight(1f), color = if (right) correctColor else Color.Unspecified)
+                            if (right || wrong) Text(if (right) "✓" else "×", color = if (right) correctColor else MaterialTheme.colorScheme.error)
+                        }
+                    }
+                } else {
+                    val canAnswer = state.canChoose && !wrong && !historyReadOnly
+                    val currentTap by rememberUpdatedState { if (canAnswer) choose() }
+                    val currentLookup by rememberUpdatedState<(String) -> Unit>(::lookupWord)
+                    var layout by remember(choice) { mutableStateOf<TextLayoutResult?>(null) }
+                    val tint = when {
+                        right -> correctColor
+                        wrong -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                    Surface(
+                        Modifier.fillMaxWidth().testTag("word_drill_option_$index")
+                            .combinedClickable(onClick = { currentTap() }, onLongClickLabel = "查词",
+                                onLongClick = { lookupToken.find(choice)?.value?.let(currentLookup) }),
+                        shape = MaterialTheme.shapes.small, border = choiceBorder,
+                        color = if (right || wrong) tint.copy(alpha = .08f) else MaterialTheme.colorScheme.surface
+                    ) {
+                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(listOf("A", "B", "C", "D")[index], color = tint, style = MaterialTheme.typography.labelLarge)
+                            Text(choice, color = tint, style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f).pointerInput(choice) {
+                                    detectTapGestures(onTap = { currentTap() }, onLongPress = { pos ->
+                                        val offset = layout?.getOffsetForPosition(pos)
+                                        offset?.let { drillWordAt(choice, it.coerceAtMost(choice.lastIndex)) }?.let(currentLookup)
+                                    })
+                                }, onTextLayout = { layout = it })
+                            if (right || wrong) Text(if (right) "✓" else "×", color = tint)
+                        }
+                    }
+                }
+            }
+            if (state.wrong.isNotEmpty() && !state.canAdvance) Text("这项不对，再选一次。", style = MaterialTheme.typography.bodySmall)
+            if (keepHistory) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("本次词义：正确 ${state.correctCount} · 错误 ${state.wrongCount}",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f).testTag("word_drill_counts"))
+                    if (!historyReadOnly) TextButton(enabled = state.canAdvance || state.wrong.isNotEmpty(), onClick = {
+                        shouldAdvance = false
+                        state = state.resetChoices()
                         saveAttempt()
-                        shouldAdvance = updated.advanceAutomatically
-                        if (justPassed) onPassed()
-                    }
-                    val choiceBorder = if (right) BorderStroke(2.dp, correctColor) else if (wrong)
-                        BorderStroke(2.dp, MaterialTheme.colorScheme.error) else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    if (onLookupWord == null) {
-                        OutlinedButton(onClick = ::choose, enabled = state.canChoose && !wrong,
-                            border = choiceBorder, modifier = Modifier.fillMaxWidth().testTag("word_drill_option_$index")) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(listOf("A", "B", "C", "D")[index], color = if (right) correctColor else Color.Unspecified)
-                                Text(choice, Modifier.weight(1f), color = if (right) correctColor else Color.Unspecified)
-                                if (right || wrong) Text(if (right) "✓" else "×", color = if (right) correctColor else MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    } else {
-                        val canAnswer = state.canChoose && !wrong && !historyReadOnly
-                        val currentTap by rememberUpdatedState { if (canAnswer) choose() }
-                        val currentLookup by rememberUpdatedState<(String) -> Unit>(::lookupWord)
-                        var layout by remember(choice) { mutableStateOf<TextLayoutResult?>(null) }
-                        val tint = when {
-                            right -> correctColor
-                            wrong -> MaterialTheme.colorScheme.error
-                            else -> MaterialTheme.colorScheme.onSurface
-                        }
-                        Surface(
-                            Modifier.fillMaxWidth().testTag("word_drill_option_$index")
-                                .combinedClickable(onClick = { currentTap() }, onLongClickLabel = "查词",
-                                    onLongClick = { lookupToken.find(choice)?.value?.let(currentLookup) }),
-                            shape = MaterialTheme.shapes.small, border = choiceBorder,
-                            color = if (right || wrong) tint.copy(alpha = .08f) else MaterialTheme.colorScheme.surface
-                        ) {
-                            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(listOf("A", "B", "C", "D")[index], color = tint, style = MaterialTheme.typography.labelLarge)
-                                Text(choice, color = tint, style = MaterialTheme.typography.bodyLarge,
-                                    modifier = Modifier.weight(1f).pointerInput(choice) {
-                                        detectTapGestures(onTap = { currentTap() }, onLongPress = { pos ->
-                                            val offset = layout?.getOffsetForPosition(pos)
-                                            offset?.let { drillWordAt(choice, it.coerceAtMost(choice.lastIndex)) }?.let(currentLookup)
-                                        })
-                                    }, onTextLayout = { layout = it })
-                                if (right || wrong) Text(if (right) "✓" else "×", color = tint)
-                            }
-                        }
-                    }
+                    }, modifier = Modifier.testTag("word_drill_reset_choices")) { Text("重置选项") }
                 }
-                if (state.wrong.isNotEmpty() && !state.canAdvance) Text("这项不对，再选一次。", style = MaterialTheme.typography.bodySmall)
-                if (keepHistory) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("本次词义：正确 ${state.correctCount} · 错误 ${state.wrongCount}",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.weight(1f).testTag("word_drill_counts"))
-                        if (!historyReadOnly) TextButton(enabled = state.canAdvance || state.wrong.isNotEmpty(), onClick = {
-                            shouldAdvance = false
-                            state = state.resetChoices()
-                            saveAttempt()
-                        }, modifier = Modifier.testTag("word_drill_reset_choices")) { Text("重置选项") }
-                    }
+            }
+            if (!shouldAdvance) {
+                question.sentence?.let {
+                    if (onLookupWord != null) DictionaryLinkedText(it, ::lookupWord) else Text(it, style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { voice.speak(it, "en") }) { Text("听例句") }
                 }
-                if (!shouldAdvance) {
-                    question.sentence?.let {
-                        if (onLookupWord != null) DictionaryLinkedText(it, ::lookupWord) else Text(it, style = MaterialTheme.typography.bodyMedium)
-                        TextButton(onClick = { voice.speak(it, "en") }) { Text("听例句") }
-                    }
-                }
-                if (state.revealed) {
-                    Text("看答案不计入独立通过。", style = MaterialTheme.typography.labelLarge)
-                    DictionaryLinkedText(question.meaning, ::lookupWord)
-                }
+            }
+            if (state.revealed) {
+                Text("看答案不计入独立通过。", style = MaterialTheme.typography.labelLarge)
+                DictionaryLinkedText(question.meaning, ::lookupWord)
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             if (onBack != null) TextButton(enabled = keepHistory || !shouldAdvance, onClick = { shouldAdvance = false; voice.stop(); onBack() }, modifier = Modifier.testTag("word_drill_back")) { Text("上一词") }
             if (!state.canAdvance) TextButton(onClick = {
                 state = state.copy(revealed = true); saveAttempt(); hideKeyboard()
-            }) { Text("看答案") }
+            }, modifier = Modifier.testTag("word_drill_reveal")) { Text("看答案") }
             else if (state.revealed || keepHistory) Button(onClick = { shouldAdvance = false; voice.stop(); onNext() }, modifier = Modifier.testTag("word_drill_next")) {
                 Text(nextLabel)
             }
         }
+        afterCard()
     }
 }
