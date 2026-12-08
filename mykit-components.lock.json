@@ -1,46 +1,51 @@
 {
   "schema": 1,
-  "source": "z2846852\/mykit",
+  "source": "z2846852/mykit",
   "files": {
-    "app\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsage.java": {
+    "app/src/main/java/com/z2846852/mykit/FeatureUsage.java": {
       "sha": "2858a554b6e50a47bb075a1ac72b374ed3bce451",
-      "source": "mykit\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsage.java",
+      "source": "mykit/src/main/java/com/z2846852/mykit/FeatureUsage.java",
       "commit": "2fe6911b76c6f282a3f7711204e998f9f05bc418"
     },
-    "app\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsageFiles.java": {
+    "app/src/main/java/com/z2846852/mykit/FeatureUsageFiles.java": {
       "sha": "5cbbbda9c00032d5e244d50e996da24e3d78da57",
-      "source": "mykit\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsageFiles.java",
+      "source": "mykit/src/main/java/com/z2846852/mykit/FeatureUsageFiles.java",
       "commit": "2fe6911b76c6f282a3f7711204e998f9f05bc418"
     },
-    "app\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsageHost.kt": {
+    "app/src/main/java/com/z2846852/mykit/FeatureUsageHost.kt": {
       "sha": "fd99441d55c7847493f95a40382f9305408c1063",
-      "source": "mykit\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsageHost.kt",
+      "source": "mykit/src/main/java/com/z2846852/mykit/FeatureUsageHost.kt",
       "commit": "2fe6911b76c6f282a3f7711204e998f9f05bc418"
     },
-    "app\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsageSync.kt": {
+    "app/src/main/java/com/z2846852/mykit/FeatureUsageSync.kt": {
       "sha": "c4d12db3555c86d394448b4715e0b03e2a9bac4c",
-      "source": "mykit\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsageSync.kt",
+      "source": "mykit/src/main/java/com/z2846852/mykit/FeatureUsageSync.kt",
       "commit": "2fe6911b76c6f282a3f7711204e998f9f05bc418"
     },
-    "app\/src\/main\/java\/com\/z2846852\/mykit\/GitHubFeatureUsageDiary.kt": {
+    "app/src/main/java/com/z2846852/mykit/GitHubFeatureUsageDiary.kt": {
       "sha": "a6771bfd8e8ed284e2502ec907e8680c1549c199",
-      "source": "mykit\/src\/main\/java\/com\/z2846852\/mykit\/GitHubFeatureUsageDiary.kt",
+      "source": "mykit/src/main/java/com/z2846852/mykit/GitHubFeatureUsageDiary.kt",
       "commit": "2fe6911b76c6f282a3f7711204e998f9f05bc418"
     },
-    "app\/src\/main\/java\/com\/z2846852\/mykit\/GitHubClient.kt": {
+    "app/src/main/java/com/z2846852/mykit/GitHubClient.kt": {
       "sha": "9ed20034ce4ee9392def19586dd21bf16fbe2b83",
-      "source": "mykit\/src\/main\/java\/com\/z2846852\/mykit\/GitHubClient.kt",
+      "source": "mykit/src/main/java/com/z2846852/mykit/GitHubClient.kt",
       "commit": "2fe6911b76c6f282a3f7711204e998f9f05bc418"
     },
-    "app\/src\/main\/java\/com\/z2846852\/mykit\/GitHubRequestStats.java": {
+    "app/src/main/java/com/z2846852/mykit/GitHubRequestStats.java": {
       "sha": "473c329f67521a215f3e3d832637d131a8e9d7ee",
-      "source": "mykit\/src\/main\/java\/com\/z2846852\/mykit\/GitHubRequestStats.java",
+      "source": "mykit/src/main/java/com/z2846852/mykit/GitHubRequestStats.java",
       "commit": "2fe6911b76c6f282a3f7711204e998f9f05bc418"
     },
-    "app\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsageOwnerDefaults.kt": {
+    "app/src/main/java/com/z2846852/mykit/FeatureUsageOwnerDefaults.kt": {
       "sha": "b8d16862f22a46fdb1763a4ed2172a042afeb70f",
-      "source": "mykit\/src\/main\/java\/com\/z2846852\/mykit\/FeatureUsageOwnerDefaults.kt",
+      "source": "mykit/src/main/java/com/z2846852/mykit/FeatureUsageOwnerDefaults.kt",
       "commit": "2fe6911b76c6f282a3f7711204e998f9f05bc418"
+    },
+    "app/src/main/java/com/z2846852/mykit/DsrPatch.kt": {
+      "source": "mykit/src/main/java/com/z2846852/mykit/DsrPatch.kt",
+      "sha": "81034743ced3533fa9b024a0e2b741f025584af9",
+      "commit": "be9fd4f570c2e8230b4497282571388259ee3eed"
     }
   }
 }
