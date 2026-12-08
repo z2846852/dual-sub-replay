@@ -61,21 +61,21 @@ private object CefrTrialBank {
     val listening = listOf(
         TrialTask("l-a1", "listening", "A1", "The bus leaves at nine. Please meet me at the station at eight thirty.",
             "When should you meet?", listOf("At eight thirty", "At nine thirty", "At ten"), 0),
-        TrialTask("l-a2", "listening", "I booked a table for six, but our train is late. Could we move it to seven thirty?",
+        TrialTask("l-a2", "listening", "A2", "I booked a table for six, but our train is late. Could we move it to seven thirty?",
             "What does the speaker want?", listOf("Cancel the meal", "Change the reservation time", "Book a train"), 1),
-        TrialTask("l-b1", "listening", "The update fixed the crash for most users. However, a few older phones still have problems, so the team will delay the full release.",
+        TrialTask("l-b1", "listening", "B1", "The update fixed the crash for most users. However, a few older phones still have problems, so the team will delay the full release.",
             "Why is the full release delayed?", listOf("The phones are too expensive", "Some older devices still fail", "The team lost its code"), 1),
-        TrialTask("l-b2", "listening", "Although remote work reduced commuting costs, several teams struggled to share informal knowledge. The company now requires two office days, while allowing exceptions for employees with long journeys.",
+        TrialTask("l-b2", "listening", "B2", "Although remote work reduced commuting costs, several teams struggled to share informal knowledge. The company now requires two office days, while allowing exceptions for employees with long journeys.",
             "What trade-off is described?", listOf("Lower travel cost versus informal collaboration", "Salary versus annual leave", "Hardware performance versus electricity"), 0),
     )
     val reading = listOf(
         TrialTask("r-a1", "reading", "A1", "The museum opens at ten. Tickets cost five pounds. Children under six enter free.",
             "Who can enter without paying?", listOf("All visitors", "Children younger than six", "People arriving at ten"), 1),
-        TrialTask("r-a2", "reading", "A: I ordered a blue jacket, but I received a black one. B: We can exchange it, or refund you if the blue size is unavailable.",
+        TrialTask("r-a2", "reading", "A2", "A: I ordered a blue jacket, but I received a black one. B: We can exchange it, or refund you if the blue size is unavailable.",
             "What can the customer do if blue is unavailable?", listOf("Ask for a refund", "Pay twice", "Wait outside"), 0),
-        TrialTask("r-b1", "reading", "Our team planned to finish on Friday. The new test revealed a memory leak, so we postponed the release. This costs us two days but avoids shipping an unstable update.",
+        TrialTask("r-b1", "reading", "B1", "Our team planned to finish on Friday. The new test revealed a memory leak, so we postponed the release. This costs us two days but avoids shipping an unstable update.",
             "Why does the team accept the delay?", listOf("To avoid releasing a known defect", "Because no one works on Friday", "To change the product name"), 0),
-        TrialTask("r-b2", "reading", "A survey found that most staff liked the training, yet their performance barely changed. The researchers caution that satisfaction is not a reliable substitute for measuring whether new skills are used at work.",
+        TrialTask("r-b2", "reading", "B2", "A survey found that most staff liked the training, yet their performance barely changed. The researchers caution that satisfaction is not a reliable substitute for measuring whether new skills are used at work.",
             "What limitation do the researchers emphasize?", listOf("All training is ineffective", "Enjoying a course does not demonstrate improved work performance", "Surveys cannot collect opinions"), 1),
     )
     val recall = listOf(
