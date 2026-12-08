@@ -69,6 +69,7 @@ internal fun EnglishHomeScreen(
     val cache = remember(context) { EnglishHomeCalendarFile(context) }
     var rows by remember { mutableStateOf<List<OverviewDay>>(emptyList()) }
     var current by remember { mutableStateOf(false) }
+    var assessmentOpen by remember { mutableStateOf(false) }
     LaunchedEffect(cache, store) {
         if (rows.isEmpty()) rows = withContext(Dispatchers.IO) { cache.read() }
         if (store != null) store.state.collectLatest {
@@ -112,6 +113,12 @@ internal fun EnglishHomeScreen(
             item {
                 Button(onClick = onCoreLesson, modifier = Modifier.fillMaxWidth().testTag("home_core360_lesson")) {
                     Text("360 高频词 · 开始 / 继续训练")
+                }
+            }
+            item {
+                OutlinedButton(onClick = { assessmentOpen = true },
+                    modifier = Modifier.fillMaxWidth().testTag("cefr_assessment_open")) {
+                    Text("CEFR 能力测评 · 听 / 说 / 读 / 写 + 词汇 CAT（试用）")
                 }
             }
             item {
@@ -159,6 +166,14 @@ internal fun EnglishHomeScreen(
                 }
             }
         }
+    }
+    if (assessmentOpen) {
+        CefrAssessmentScreen(onClose = { assessmentOpen = false },
+            onSaveRaw = { prompt, text ->
+                store?.addSpeakingRaw(
+                    PracticalTopic("cefr-speaking-trial", "CEFR 测评", prompt, "", emptyList()), text
+                ) ?: false
+            })
     }
 }
 
