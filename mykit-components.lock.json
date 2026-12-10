@@ -46,6 +46,11 @@
       "source": "mykit/src/main/java/com/z2846852/mykit/DsrPatch.kt",
       "sha": "81034743ced3533fa9b024a0e2b741f025584af9",
       "commit": "be9fd4f570c2e8230b4497282571388259ee3eed"
+    },
+    "app/src/main/java/com/z2846852/mykit/voice/VoiceModule.kt": {
+      "source": "voice/android/com/z2846852/mykit/voice/VoiceModule.kt",
+      "sha": "361f8d5637e8b762f0b8cb91117786fa640eeb0b",
+      "commit": "f2b2fa3e8069589fa7ea705b6285b95ef8e2ad6f"
     }
   }
 }

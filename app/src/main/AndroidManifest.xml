@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Wi-Fi or mobile data: how long a row waits for Google Translate (normal permission, no prompt). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Keeps a playing video's earphone controls and notification alive with the screen off. -->
@@ -21,6 +22,7 @@
     <queries>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
         <!-- Open in Google Translate shares the selected text to this app; see GoogleTranslateLink.kt. -->
         <package android:name="com.google.android.apps.translate" />
         <package android:name="com.ichi2.anki" />

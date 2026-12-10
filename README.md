@@ -84,6 +84,10 @@ Replay 的兼容差分工具、更新策略、磁盘缓存和测试报告已归�
 
 **验证边界：**上述内容是当前 `main` 中有实现的行为，不保证所有输入法、网络和手机机型已完成真机测试；当前最新可安装版本及构建状态请以 [Releases](https://github.com/z2846852/dual-sub-replay/releases/latest) 和 [Actions](https://github.com/z2846852/dual-sub-replay/actions/workflows/personal-fast-apk.yml) 为准，避免把 README 的描述当作现场构建结果。
 
+## 语音模块 Demo（实验）
+
+即时翻译 → 语音模块 Demo。录一次英文，回听 WAV，逐项测试系统默认、系统离线、Sherpa-ONNX Zipformer en-20M、Gemini 原生音频接口，显示文本与耗时。Zipformer 首次手动下载约 45 MB；Gemini 仅在明确点击上传时使用原有 AI Key。系统识别音频注入要求 Android 13+，厂商服务可能忽略输入。当前仅前台实验，不改原输入法与逐句训练；未接入锁屏流水。My Kit 固定快照：f2b2fa3e8069589fa7ea705b6285b95ef8e2ad6f。
+
 ## English 总览
 
 YouTube 主界面顶栏「练习 / 翻译 / English」并排。English 直接打开本地知识库仪表盘，不自动播放。包含最近成功课程同步与历史读取时间、已同步和待审核记录数、今日训练目标、到期知识点与延迟复查、7/14/30 日独立核对准确率与练习量、弱点排行榜、专项教材进度和 Raw 入口。点击对应区域进入实际练习或审核。新安装/旧版未记录成功同步时间显示未知；统计基于当前设备已缓存及已导入的历史，不宣称完整云端计数。课程和历史只读刷新不自动上传，上传仍需审核。

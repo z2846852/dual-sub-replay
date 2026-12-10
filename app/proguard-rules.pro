@@ -6,3 +6,6 @@
 # Kuromoji is small (about 100 KB of code). Keep it whole: its dictionary is downloaded later, so a
 # shrinking mistake would only show up on a phone, after the download.
 -keep class com.atilika.kuromoji.** { *; }
+
+# Sherpa JNI class and field lookups
+-keep class com.k2fsa.sherpa.onnx.** { *; }

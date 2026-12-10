@@ -136,6 +136,7 @@ internal fun BilingualTranslateScreen(
         translator = picked
         preferences.edit().putString(QUICK_TRANSLATION_CHOICE_PREF, picked).apply()
     }
+    var showVoiceDemo by rememberSaveable { mutableStateOf(false) }
     val savedEditors = rememberSaveableStateHolder()
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
@@ -169,6 +170,7 @@ internal fun BilingualTranslateScreen(
                         .padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    TextButton(onClick = { showVoiceDemo = true }) { Text("语音模块 Demo") }
                     if (tripleMode) {
                         savedEditors.SaveableStateProvider("triple") {
                             TripleTranslatePane(vocabulary, snackbar, chosenTranslator, ::selectTranslator)
@@ -184,6 +186,7 @@ internal fun BilingualTranslateScreen(
             }
         }
     }
+    if (showVoiceDemo) VoiceDemoDialog { showVoiceDemo = false }
 }
 
 /** The same reusable editor, instantiated twice without shared editor state or linked directions. */
