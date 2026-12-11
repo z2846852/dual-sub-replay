@@ -18,6 +18,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
@@ -26,6 +27,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.kienhoang.dualsubreplay.ui.rememberWordPronouncer
+import com.kienhoang.dualsubreplay.translation.GoogleWebTranslator
+import kotlinx.coroutines.CancellationException
+import java.io.File
 import java.util.Locale
 import kotlin.random.Random
 
@@ -154,6 +158,7 @@ internal fun WordListeningMeaningDrill(
     historyReadOnly: Boolean = false,
     nextLabel: String = "继续",
     afterCard: @Composable () -> Unit = {},
+    answerChinese: Map<String, String>? = null,
     onNext: () -> Unit,
 ) {
     val voice = rememberWordPronouncer()
@@ -161,6 +166,41 @@ internal fun WordListeningMeaningDrill(
     var message by remember(question) { mutableStateOf("") }
     var typed by remember(question) { mutableStateOf(savedAttempt?.typed.orEmpty()) }
     var shouldAdvance by remember(question) { mutableStateOf(false) }
+    // Chinese explanations are only available once the answer is final; resetting hides them again.
+    val showChinese = answerChinese != null && state.canAdvance
+    val context = LocalContext.current
+    val translator = remember(context, answerChinese != null) {
+        if (answerChinese == null) null else GoogleWebTranslator(File(context.cacheDir, "core360-answer-translations"))
+    }
+    var fetchedChinese by remember(question) { mutableStateOf(emptyMap<String, String>()) }
+    var translationLoading by remember(question) { mutableStateOf(false) }
+    var translationRetry by remember(question) { mutableIntStateOf(0) }
+    val chinese = answerChinese.orEmpty() + fetchedChinese
+    LaunchedEffect(question, showChinese, translationRetry, translator) {
+        if (!showChinese || translator == null) return@LaunchedEffect
+        val missing = question.options.filter { chinese[it].isNullOrBlank() }
+        if (missing.isEmpty()) return@LaunchedEffect
+        translationLoading = true
+        try {
+            for (choice in missing) {
+                val cached = translator.cachedTranslation("en", "zh", choice)
+                if (!cached.isNullOrBlank()) fetchedChinese = fetchedChinese + (choice to cached)
+            }
+            val remaining = missing.filter { fetchedChinese[it].isNullOrBlank() }
+            if (remaining.isNotEmpty()) {
+                val translations = translator.translateAll("en", "zh", remaining)
+                fetchedChinese = fetchedChinese + remaining.zip(translations).mapNotNull { (choice, value) ->
+                    value?.takeIf { it.isNotBlank() }?.let { choice to it }
+                }.toMap()
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Keep English and any successfully cached Chinese; the learner can retry.
+        } finally {
+            translationLoading = false
+        }
+    }
     val keepHistory = onAttemptChanged != null
     fun saveAttempt() { onAttemptChanged?.invoke(WordDrillAttempt(typed, state)) }
     var lookupPath by remember(question) { mutableStateOf(emptyList<String>()) }
@@ -266,7 +306,11 @@ internal fun WordListeningMeaningDrill(
                         border = choiceBorder, modifier = Modifier.fillMaxWidth().testTag("word_drill_option_$index")) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(listOf("A", "B", "C", "D")[index], color = if (right) correctColor else Color.Unspecified)
-                            Text(choice, Modifier.weight(1f), color = if (right) correctColor else Color.Unspecified)
+                            Column(Modifier.weight(1f)) {
+                                Text(choice, color = if (right) correctColor else Color.Unspecified)
+                                if (showChinese) Text(chinese[choice] ?: if (translationLoading) "中文释义加载中…" else "中文释义暂不可用",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             if (right || wrong) Text(if (right) "✓" else "×", color = if (right) correctColor else MaterialTheme.colorScheme.error)
                         }
                     }
@@ -290,17 +334,24 @@ internal fun WordListeningMeaningDrill(
                         Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(listOf("A", "B", "C", "D")[index], color = tint, style = MaterialTheme.typography.labelLarge)
-                            Text(choice, color = tint, style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.weight(1f).pointerInput(choice) {
-                                    detectTapGestures(onTap = { currentTap() }, onLongPress = { pos ->
-                                        val offset = layout?.getOffsetForPosition(pos)
-                                        offset?.let { drillWordAt(choice, it.coerceAtMost(choice.lastIndex)) }?.let(currentLookup)
-                                    })
-                                }, onTextLayout = { layout = it })
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(choice, color = tint, style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.fillMaxWidth().pointerInput(choice) {
+                                        detectTapGestures(onTap = { currentTap() }, onLongPress = { pos ->
+                                            val offset = layout?.getOffsetForPosition(pos)
+                                            offset?.let { drillWordAt(choice, it.coerceAtMost(choice.lastIndex)) }?.let(currentLookup)
+                                        })
+                                    }, onTextLayout = { layout = it })
+                                if (showChinese) Text(chinese[choice] ?: if (translationLoading) "中文释义加载中…" else "中文释义暂不可用",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             if (right || wrong) Text(if (right) "✓" else "×", color = tint)
                         }
                     }
                 }
+            }
+            if (showChinese && !translationLoading && question.options.any { chinese[it].isNullOrBlank() }) {
+                TextButton(onClick = { translationRetry++ }) { Text("重试中文释义") }
             }
             if (state.wrong.isNotEmpty() && !state.canAdvance) Text("这项不对，再选一次。", style = MaterialTheme.typography.bodySmall)
             if (keepHistory) {

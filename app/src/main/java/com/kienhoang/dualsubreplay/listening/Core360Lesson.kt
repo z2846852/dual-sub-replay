@@ -72,6 +72,46 @@ know|I don't know the answer.|To have information in your mind.
     Core360Line(word, sentence, meaning)
 }.toList()
 
+// Fixed translations of the exact starter definitions, not the headwords.
+internal val core360StarterChinese: Map<String, String> = mapOf(
+    "leave" to "离开某个地方。",
+    "bring" to "把某物或某人带到某个地方。",
+    "change" to "使某物变得不同，或自身发生变化。",
+    "feel" to "通过身体或内心的感受而察觉某事。",
+    "help" to "使某人更容易做某事。",
+    "ask" to "向某人提出问题。",
+    "happen" to "发生。",
+    "try" to "尝试做某事，看看能不能做到。",
+    "need" to "必须拥有或得到某物。",
+    "show" to "让某人看到或了解某事。",
+    "put" to "把某物移到某处并留在那里。",
+    "keep" to "保留某物，不把它归还。",
+    "meet" to "与某人见面。",
+    "call" to "通过电话与某人交谈。",
+    "hear" to "用耳朵听到声音。",
+    "look" to "试图找到某样东西。",
+    "find" to "看到或得到自己一直在找的东西。",
+    "turn" to "在 turn off 中：使灯或机器停止运行。",
+    "close" to "移动某物，使它不再处于打开状态。",
+    "take" to "在 take your time 中：慢慢做某事，不必太快。",
+    "let" to "在 let someone know 中：告诉某人某件事。",
+    "work" to "发挥它原本应有的作用。",
+    "come" to "来到某人所在的地方。",
+    "go" to "从一个地方移动到另一个地方。",
+    "expect" to "认为某事将会发生。",
+    "continue" to "继续做某事。",
+    "almost" to "差一点发生，但最终没有发生。",
+    "cause" to "使某事发生。",
+    "effect" to "由于其他事情而产生的结果。",
+    "think" to "对某事有某种想法或看法。",
+    "open" to "打开某物，使人或空气能够通过。",
+    "tell" to "用语言向某人提供信息。",
+    "give" to "让某人得到某样东西。",
+    "make" to "准备好或创造出某物。",
+    "see" to "再次与某人见面。",
+    "know" to "头脑中掌握某些信息。",
+).let { byWord -> coreStarterLines.associate { it.meaning to byWord.getValue(it.word) } }
+
 // Published English/core360 roster. Retain the existing 36 starter positions when migrating.
 private val core360PublishedMembers = """
 the be and of to a in have it you he for they not that we on with
@@ -291,6 +331,7 @@ private fun Core360LessonPage(
                     onBack = if (index > 0) ({ jump(index - 1) }) else null,
                     definitionFor = { drillDefinition(snapshot, it) },
                     historyReadOnly = passedAtEntry,
+                    answerChinese = core360StarterChinese,
                     nextLabel = if (passedAtEntry || reviewing) "回到续做" else "继续",
                     afterCard = progress,
                     onNext = { continueFrom(unavailableOrRevealed = true) }
