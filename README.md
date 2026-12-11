@@ -86,7 +86,7 @@ Replay 的兼容差分工具、更新策略、磁盘缓存和测试报告已归�
 
 ## 语音模块 Demo（实验）
 
-即时翻译 → 语音模块 Demo。录一次英文，回听 WAV，逐项测试系统默认、系统离线、Sherpa-ONNX Zipformer en-20M、Gemini 原生音频接口，显示文本与耗时。Zipformer 首次手动下载约 45 MB；Gemini 仅在明确点击上传时使用原有 AI Key。系统识别音频注入要求 Android 13+，厂商服务可能忽略输入。当前仅前台实验，不改原输入法与逐句训练；未接入锁屏流水。My Kit 固定快照：f2b2fa3e8069589fa7ea705b6285b95ef8e2ad6f。
+即时翻译 → 语音模块 Demo。录一次英文，回听 WAV，逐项测试系统默认、系统离线、Sherpa-ONNX Zipformer en-20M、Gemini 原生音频接口，显示文本与耗时。Zipformer 首次手动下载约 45 MB；Gemini 仅在明确点击上传时使用原有 AI Key。系统识别音频注入要求 Android 13+，厂商服务可能忽略输入。当前仅前台实验，不改原输入法与逐句训练；未接入锁屏流水。My Kit 固定快照：0400cdcd2199aee93d369c15157104ab3d514272。
 
 ## English 总览
 

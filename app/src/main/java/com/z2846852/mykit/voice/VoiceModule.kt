@@ -199,14 +199,20 @@ object VoiceModule {
 
     suspend fun zipformer(dir: File, clip: Clip): String = withContext(Dispatchers.IO) {
         check(modelReady(dir)) { "请先下载 Zipformer 模型" }
-        val transducer = OnlineTransducerModelConfig.builder()
-            .setEncoder(File(dir, modelFiles[0]).absolutePath)
-            .setDecoder(File(dir, modelFiles[1]).absolutePath)
-            .setJoiner(File(dir, modelFiles[2]).absolutePath).build()
-        val model = OnlineModelConfig.builder().setTransducer(transducer)
-            .setTokens(File(dir, modelFiles[3]).absolutePath).setNumThreads(2).setDebug(false).build()
-        val recognizer = OnlineRecognizer(OnlineRecognizerConfig.builder().setOnlineModelConfig(model)
-            .setEnableEndpoint(false).build())
+        val transducer = OnlineTransducerModelConfig(
+            encoder = File(dir, modelFiles[0]).absolutePath,
+            decoder = File(dir, modelFiles[1]).absolutePath,
+            joiner = File(dir, modelFiles[2]).absolutePath,
+        )
+        val model = OnlineModelConfig(
+            transducer = transducer,
+            tokens = File(dir, modelFiles[3]).absolutePath,
+            numThreads = 2,
+            debug = false,
+        )
+        val recognizer = OnlineRecognizer(
+            config = OnlineRecognizerConfig(modelConfig = model, enableEndpoint = false),
+        )
         try {
             val stream = recognizer.createStream()
             try {
