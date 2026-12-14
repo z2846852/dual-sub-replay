@@ -176,7 +176,66 @@ internal object AppUpdater {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
-    private var foreground = false
+    @Volatile private var foreground = false
+    @Volatile private var personalManualRequested = false
+
+    private fun personalCachedReady(context: Context): UpdateState.Ready? {
+        val folder = File(context.cacheDir, UPDATE_FOLDER)
+        val record = readRecord(folder) ?: return null
+        val apk = File(folder, UPDATE_APK)
+        if (!apk.isFile) return null
+        if (runCatching {
+                verifyArchive(context, apk)
+                require(sha256Of(apk) == record.sha256)
+            }.isFailure) return null
+        return UpdateState.Ready(record.update, apk)
+    }
+
+    private fun offerPersonalReady(context: Context) {
+        val ready = state.value as? UpdateState.Ready ?: return
+        if (!foreground) return
+        val prefs = preferences(context)
+        if (prefs.getString("personal_update_prompted_version", null) == ready.update.versionName) return
+        mutableOneTapFlow.value = false
+        mutableDialogVisible.value = true
+        prefs.edit().putString("personal_update_prompted_version", ready.update.versionName).apply()
+    }
+
+    /** Personal fork only: prepare on first foreground entry of each local day, never auto-install. */
+    private fun personalDailyCheck(context: Context) {
+        if (busy() || !canUpdateItself(channel(context))) return
+        val prefs = preferences(context)
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
+        val due = prefs.getString("personal_update_check_day", null) != today
+        val restore = !restored
+        restored = true
+        if (!restore && !due) {
+            offerPersonalReady(context)
+            return
+        }
+        if (due) prefs.edit().putString("personal_update_check_day", today).commit()
+        job = scope.launch {
+            if (restore) restoreDownload(context)
+            if (due) {
+                automatic = false
+                checkNow(context)
+                val available = state.value as? UpdateState.Available
+                if (available != null) downloadNow(context, available.update, asked = false)
+                if (state.value is UpdateState.Failed) {
+                    personalCachedReady(context)?.let { mutableState.value = it }
+                }
+            }
+            val ready = state.value as? UpdateState.Ready
+            val manual = personalManualRequested
+            personalManualRequested = false
+            if (ready != null && manual && foreground) {
+                installNow(context, ready.update, ready.file)
+            } else {
+                if (manual && ready != null) mutableOneTapFlow.value = false
+                offerPersonalReady(context)
+            }
+        }
+    }
     private var automatic = false
 
     /** Android's "Update this app?" screen, kept while the app is in the background. */
@@ -232,6 +291,7 @@ internal object AppUpdater {
         automatic = false
         mutableOneTapFlow.value = true
         if (busy()) {
+            if (isPersonalUpdateBuild(app)) personalManualRequested = true
             mutableDialogVisible.value = true
             return
         }
@@ -239,6 +299,13 @@ internal object AppUpdater {
         mutableDialogVisible.value = true
         job =
             scope.launch {
+                if (isPersonalUpdateBuild(app)) {
+                    val cached = personalCachedReady(app)
+                    if (cached != null) {
+                        installNow(app, cached.update, cached.file)
+                        return@launch
+                    }
+                }
                 checkNow(app)
                 when (val found = state.value) {
                     is UpdateState.Available -> downloadAndInstall(app, found.update)
@@ -334,6 +401,10 @@ internal object AppUpdater {
         } else if (pendingConfirmation != null || (automatic && state.value is UpdateState.Ready)) {
             mutableDialogVisible.value = true
         }
+        if (isPersonalUpdateBuild(app)) {
+            personalDailyCheck(app)
+            return
+        }
         if (busy()) return
         val restore = !restored
         restored = true
@@ -386,7 +457,10 @@ internal object AppUpdater {
             record == null -> clearFolder(folder)
             apk.exists() -> {
                 // Not newer than this app: it is the version now installed (or an older one), so it goes.
-                if (runCatching { verifyArchive(context, apk) }.isFailure) {
+                if (runCatching {
+                        verifyArchive(context, apk)
+                        if (isPersonalUpdateBuild(context)) require(sha256Of(apk) == record.sha256)
+                    }.isFailure) {
                     clearFolder(folder)
                     return
                 }
@@ -515,6 +589,7 @@ internal object AppUpdater {
     fun onAppStopped(context: Context) {
         foreground = false
         val app = context.applicationContext
+        if (isPersonalUpdateBuild(app)) return
         val ready = state.value as? UpdateState.Ready ?: return
         if (!automatic || !autoUpdateEnabled(app) || WebVideoBridge.playback.value.isPlaying()) return
         scope.launch { installNow(app, ready.update, ready.file) }
@@ -738,7 +813,10 @@ internal object AppUpdater {
         val record = readRecord(folder) ?: return null
         val apk = File(folder, UPDATE_APK)
         if (!apk.exists() || !isSameUpdateDownload(record, update)) return null
-        if (runCatching { verifyArchive(context, apk) }.isFailure) return null
+        if (runCatching {
+                verifyArchive(context, apk)
+                if (isPersonalUpdateBuild(context)) require(sha256Of(apk) == record.sha256)
+            }.isFailure) return null
         return UpdateState.Ready(update, apk)
     }
 
@@ -877,6 +955,13 @@ internal object AppUpdater {
         lastInstall = update to file
         installSessionId = -1
         try {
+            if (isPersonalUpdateBuild(context)) {
+                val cached = personalCachedReady(context)
+                if (cached == null || cached.file != file || cached.update.versionName != update.versionName) {
+                    mutableState.value = failed(UpdateProblem.CHECKSUM, update)
+                    return
+                }
+            }
             val installer = context.packageManager.packageInstaller
             val params =
                 PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -885,7 +970,10 @@ internal object AppUpdater {
                     setInstallReason(PackageManager.INSTALL_REASON_USER)
                     // An app updating itself may skip Android's confirmation on Android 12 and newer.
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                        setRequireUserAction(
+                            if (isPersonalUpdateBuild(context)) PackageInstaller.SessionParams.USER_ACTION_REQUIRED
+                            else PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED,
+                        )
                     }
                 }
             // An earlier try's session holds a copy of the APK until it is answered or abandoned.

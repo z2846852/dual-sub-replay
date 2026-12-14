@@ -182,7 +182,10 @@ internal fun AppUpdateDialogHost(channel: UpdateChannel = AppUpdater.channel(Loc
                         UpdateButton(R.string.updates_whats_new, "update_whats_new") { open(current.update.pageUrl) }
                         UpdateButton(R.string.updates_not_now, "update_not_now", close)
                     }
-                is UpdateState.Ready, is UpdateState.Failed -> UpdateButton(R.string.updates_not_now, "update_not_now", close)
+                is UpdateState.Ready -> if (AppUpdater.isPersonalUpdateBuild(context)) {
+                    TextButton(onClick = close, modifier = Modifier.testTag("update_not_now")) { Text("稍后再更") }
+                } else UpdateButton(R.string.updates_not_now, "update_not_now", close)
+                is UpdateState.Failed -> UpdateButton(R.string.updates_not_now, "update_not_now", close)
                 UpdateState.UpToDate ->
                     UpdateButton(R.string.updates_whats_new, "update_whats_new") {
                         open(if (channel is UpdateChannel.Preview) UPDATE_PREVIEW_PAGE_URL else UPDATE_RELEASES_PAGE_URL)
@@ -276,7 +279,10 @@ private fun UpdateConfirmButton(
         is UpdateState.Available ->
             UpdateButton(R.string.updates_update, "update_download") { AppUpdater.download(context, current.update) }
         is UpdateState.Ready ->
-            UpdateButton(R.string.updates_install, "update_install") { AppUpdater.install(context, current.update, current.file) }
+            if (AppUpdater.isPersonalUpdateBuild(context)) {
+                TextButton(onClick = { AppUpdater.install(context, current.update, current.file) },
+                    modifier = Modifier.testTag("update_install")) { Text("立刻更新") }
+            } else UpdateButton(R.string.updates_install, "update_install") { AppUpdater.install(context, current.update, current.file) }
         is UpdateState.Failed ->
             UpdateButton(R.string.updates_try_again, "update_try_again") {
                 when {
