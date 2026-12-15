@@ -40,6 +40,7 @@ private fun stageColor(stage: String): Color = when (stage) {
     "red" -> Color(0xFFFF8987)
     "assisted" -> Color(0xFF66D9D1)
     "heard" -> Color(0xFF80BFFF)
+    "impression" -> Color(0xFFEBCD9A)
     "review" -> Color(0xFFFFAE77)
     "uncertain" -> Color(0xFFDCB7A1)
     "pending" -> Color(0xFFC6A5FF)

@@ -22,7 +22,8 @@ import kotlinx.coroutines.withContext
 
 /** The app's licence, the libraries' notices, then the ML Kit translation terms. */
 internal val LICENSE_ASSETS =
-    listOf("licenses/MIT.txt", "licenses/libraries.txt", "licenses/hanzi.txt", "licenses/translation.txt")
+    listOf("licenses/MIT.txt", "licenses/libraries.txt", "licenses/hanzi.txt", "licenses/translation.txt",
+        "pronunciation-phones/CREDITS.txt")
 
 /** Primary project link for this installed fork. Never silently redirect it upstream. */
 internal const val PROJECT_REPOSITORY_URL = "https://github.com/$UPDATE_REPOSITORY"

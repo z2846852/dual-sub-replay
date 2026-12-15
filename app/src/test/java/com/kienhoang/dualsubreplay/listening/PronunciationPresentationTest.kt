@@ -23,7 +23,7 @@ class PronunciationPresentationTest {
         assertEquals("heard", root.practiceStage(word))
         assertEquals("uncertain", word.outcome())
         assertEquals(before, word.toString())
-        assertEquals("heard", pronunciationStage("uncertain", result("uncertain", "approximate")))
+        assertEquals("impression", pronunciationStage("uncertain", result("uncertain", "approximate")))
         assertEquals("uncertain", pronunciationStage("uncertain", result("uncertain", "uncertain")))
         assertEquals("uncertain", pronunciationStage("uncertain", JSONObject().put("heard", JSONObject().put("ipa", "tɛst"))))
         assertEquals("review", pronunciationStage("uncertain", note.put("withdrawn", true)))

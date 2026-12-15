@@ -1,0 +1,35 @@
+Replay recorded phoneme examples / 音素示范录音
+
+All clips are human recordings. Some consonants include a short carrier vowel.
+Files are re-encoded in mono Vorbis. The rhotic schwa and /ɔɪ/ are excerpts;
+the latter omits the /t/ from 'toy' and has short fades.
+
+CC0 1.0 — Ruben Schachtenhaufen, IPA-sound-files (sounds: a, æ, ɑ, b, d, e, ɛ, f, ɡ, h, i, j, k, l, m, n, ŋ, o, ɔ, p, r, s, ʃ, t, θ, ð, u, v, w, z, ʒ, ʌ, ɾ, ʔ)
+https://creativecommons.org/publicdomain/zero/1.0/
+https://github.com/NewDanishPhonetics/IPA-sound-files/tree/81c8086257d84f5e434790603bb39b901df8143c
+
+CC BY-SA 3.0 — https://creativecommons.org/licenses/by-sa/3.0/
+/ɪ/ — Denelson83, CC BY-SA 3.0
+https://commons.wikimedia.org/wiki/File:Near-close_near-front_unrounded_vowel.ogg
+/ʊ/ — Denelson83, CC BY-SA 3.0
+https://commons.wikimedia.org/wiki/File:Near-close_near-back_rounded_vowel.ogg
+/ə/ — Denelson83, CC BY-SA 3.0
+https://commons.wikimedia.org/wiki/File:Mid-central_vowel.ogg
+/ɚ/ — Denelson83, CC BY-SA 3.0
+https://commons.wikimedia.org/wiki/File:Regular_and_r-colored_vowels.ogg
+/ɹ/ — Erutuon, CC BY-SA 3.0
+https://commons.wikimedia.org/wiki/File:Alveolar_approximant.ogg
+/tʃ/ — Peter Isotalo, CC BY-SA 3.0
+https://commons.wikimedia.org/wiki/File:Voiceless_palato-alveolar_affricate.ogg
+/dʒ/ — Octane, public domain
+https://commons.wikimedia.org/wiki/File:Voiced_palato-alveolar_affricate.ogg
+/aɪ/ — English (GenAm) on Wikimedia Commons, public domain
+https://commons.wikimedia.org/wiki/File:En-us-I.ogg
+/eɪ/ — English (GenAm) on Wikimedia Commons, public domain
+https://commons.wikimedia.org/wiki/File:En-us-A.ogg
+/oʊ/ — DroEsperanto, public domain
+https://commons.wikimedia.org/wiki/File:En-us-O.ogg
+/aʊ/ — Dvortygirl, CC BY-SA 3.0
+https://commons.wikimedia.org/wiki/File:En-us-ow.ogg
+/ɔɪ/ — Dvortygirl, public domain
+https://commons.wikimedia.org/wiki/File:En-us-toy.ogg

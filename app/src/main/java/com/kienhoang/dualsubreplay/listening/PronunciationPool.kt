@@ -7,10 +7,6 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaPlayer
 import android.media.MediaRecorder
-import android.os.Handler
-import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.rememberScrollState
@@ -49,17 +45,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Instant
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
@@ -116,7 +111,7 @@ private suspend fun recordPronunciation(
 }
 
 private enum class PronunciationTab(val label: String) {
-    TRAIN("练习"), ARCHIVE("已完成"), SUMMARY("总览"),
+    TRAIN("练习"), DEFERRED("未完成"), ARCHIVE("已完成"), SUMMARY("总览"),
 }
 
 @Composable
@@ -143,6 +138,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val cloud = remember(context) { PronunciationCloud(context) }
+    val googleVoice = remember(context) { ListeningNaturalVoice(context) }
     val prefs = remember(context) { context.getSharedPreferences("pronunciation_v1_settings", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var view by remember(store) { mutableStateOf<JSONObject?>(null) }
@@ -152,6 +148,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     var autoReference by remember { mutableStateOf(prefs.getBoolean("reference", false)) }
     var autoStop by remember { mutableStateOf(prefs.getBoolean("pronunciation_auto_stop", prefs.getBoolean("next", true))) }
     var autoNext by remember { mutableStateOf(prefs.getBoolean("next", true)) }
+    var useKk by remember { mutableStateOf(prefs.getBoolean("pronunciation_kk", false)) }
     var weakOnly by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
@@ -166,12 +163,10 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     var message by remember { mutableStateOf("") }
     var levels by remember { mutableStateOf(List(40) { 0f }) }
     var captureStop by remember { mutableStateOf<AtomicBoolean?>(null) }
-    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
-    var ttsReady by remember { mutableStateOf(false) }
-    var ttsId by remember { mutableStateOf<String?>(null) }
-    // Conservatively mark on accepted playback, not on an asynchronous old callback.
+    var referenceJob by remember { mutableStateOf<Job?>(null) }
+    var referencePlaying by remember { mutableStateOf(false) }
+    var playbackNotice by remember { mutableStateOf("") }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
-    val handler = remember { Handler(Looper.getMainLooper()) }
 
     LaunchedEffect(store) {
         store.changes.collect {
@@ -180,10 +175,13 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     }
 
     fun stopPlayback() {
-        ttsId = null
-        tts?.stop()
-        player?.release()
+        referenceJob?.cancel()
+        referenceJob = null
+        referencePlaying = false
+        playbackNotice = ""
+        val old = player
         player = null
+        old?.release()
     }
 
     fun abortCapture() {
@@ -194,27 +192,6 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     }
 
     DisposableEffect(lifecycle, context) {
-        var live = true
-        val engine = TextToSpeech(context) { status ->
-            handler.post {
-                if (live && status == TextToSpeech.SUCCESS) {
-                    val result = tts?.setLanguage(Locale.US)
-                    ttsReady = result != null && result >= TextToSpeech.LANG_AVAILABLE
-                }
-            }
-        }
-        tts = engine
-        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) { /* Only the current utterance may unblock recording. */ }
-            override fun onDone(utteranceId: String?) { handler.post { if (live && ttsId == utteranceId) ttsId = null } }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                handler.post { if (live && ttsId == utteranceId) { ttsId = null; message = "标准发音播放失败" } }
-            }
-            override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                handler.post { if (live && ttsId == utteranceId) ttsId = null }
-            }
-        })
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 abortCapture()
@@ -223,15 +200,14 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         }
         lifecycle.addObserver(observer)
         onDispose {
-            live = false
             lifecycle.removeObserver(observer)
             abortCapture()
-            engine.shutdown()
         }
     }
 
     val root = view
     val active = remember(root) { root?.activeWords().orEmpty() }
+    val deferred = remember(root) { root?.deferredWords().orEmpty() }
     val completed = remember(root) { root?.completedWords().orEmpty() }
     val batches = remember(root) { root?.batches().orEmpty().associateBy { it.getString("batch_id") } }
     val uploadedIds = remember(batches) { batches.values.filter { it.optBoolean("uploaded") }.mapTo(HashSet()) { it.getString("batch_id") } }
@@ -246,17 +222,18 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     val due = remember(completed) { completed.filter { it.retestDue(System.currentTimeMillis()) } }
     val weakStatuses = setOf("yellow", "red", "uncertain", "assisted")
     val activeStatus = remember(root, active) { active.associate { it.wordId() to (root?.displayStatus(it) ?: "new") } }
-    val grid = remember(tab, weakOnly, active, completed) { when (tab) {
+    val grid = remember(tab, weakOnly, active, deferred, completed) { when (tab) {
         PronunciationTab.TRAIN -> if (weakOnly) active.filter { activeStatus[it.wordId()] in weakStatuses ||
             it.attempts().any { a -> !a.withheld() && a.optJSONObject("result")?.optString("status") in weakStatuses } } else active
         PronunciationTab.ARCHIVE -> completed
+        PronunciationTab.DEFERRED -> deferred
         PronunciationTab.SUMMARY -> emptyList()
     } }
     val stages = remember(root, grid) { grid.associate { it.wordId() to (root?.practiceStage(it) ?: "new") } }
     val counts = remember(stages) { stages.values.groupingBy { it }.eachCount() }
     val current = grid.firstOrNull { it.wordId() == selected }
     val gridState = rememberLazyGridState()
-    val canCapture = current != null && tab != PronunciationTab.SUMMARY
+    val canCapture = current != null && (tab == PronunciationTab.TRAIN || tab == PronunciationTab.ARCHIVE)
     var archiveRetest by remember { mutableStateOf(false) }
 
     fun select(id: Int) {
@@ -265,7 +242,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         focus.clearFocus()
         keyboard?.hide()
         selected = id
-        if (tab == PronunciationTab.TRAIN && id > 0) prefs.edit().putInt("selected", id).apply()
+        if (tab == PronunciationTab.TRAIN) prefs.edit().putInt("selected", id).apply()
         transcript = ""
         archiveRetest = false
         levels = List(40) { 0f }
@@ -279,37 +256,77 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
 
     fun switchTab(target: PronunciationTab) {
         if (recording || busy || target == tab) return
+        stopPlayback()
         tab = target
         history = false
         archiveRetest = false
         select(when (target) {
             PronunciationTab.TRAIN -> prefs.getInt("selected", 0)
             PronunciationTab.ARCHIVE -> completed.lastOrNull()?.wordId() ?: 0
+            PronunciationTab.DEFERRED -> deferred.firstOrNull()?.wordId() ?: 0
             PronunciationTab.SUMMARY -> 0
         })
         scope.launch { gridState.scrollToItem(0) }
     }
 
+    fun playMedia(error: String, referenceWord: Int? = null, setSource: (MediaPlayer) -> Unit) {
+        fun fail() {
+            stopPlayback()
+            playbackNotice = error
+        }
+        try {
+            val media = MediaPlayer()
+            player = media
+            setSource(media)
+            media.setOnPreparedListener { prepared ->
+                if (player === prepared && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    runCatching { prepared.start() }.onSuccess {
+                        playbackNotice = ""
+                        if (referenceWord != null) {
+                            prefs.edit().putLong("reference_at_$referenceWord", System.currentTimeMillis()).apply()
+                        }
+                    }.onFailure { fail() }
+                } else if (player === prepared) stopPlayback()
+            }
+            media.setOnCompletionListener { if (player === it) stopPlayback() }
+            media.setOnErrorListener { failed, _, _ -> if (player === failed) fail(); true }
+            media.prepareAsync()
+        } catch (_: Exception) { fail() }
+    }
+
     fun playReference(word: JSONObject) {
-        if (!ttsReady || recording || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (recording || busy || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         stopPlayback()
-        val id = UUID.randomUUID().toString()
-        val code = tts?.speak(word.wordText(), TextToSpeech.QUEUE_FLUSH, null, id)
-        if (code == TextToSpeech.SUCCESS) {
-            prefs.edit().putLong("reference_at_" + word.wordId(), System.currentTimeMillis()).apply()
-            ttsId = id
-        } else message = "本机英文发音播放失败"
+        referencePlaying = true
+        playbackNotice = "正在读取 Google 发音…"
+        referenceJob = scope.launch {
+            val file = try { withTimeoutOrNull(8_000L) { googleVoice.cachedOrDownload(word.wordText()) } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+            referenceJob = null
+            if (file == null) {
+                referencePlaying = false
+                playbackNotice = "Google 发音未缓存或暂不可用，可继续录音。"
+            } else {
+                playMedia("Google 发音播放失败", word.wordId()) { it.setDataSource(file.absolutePath) }
+            }
+        }
     }
 
-    LaunchedEffect(ttsId) {
-        val id = ttsId ?: return@LaunchedEffect
-        delay(8000)
-        if (ttsId == id) { stopPlayback(); message = "标准音超时，可继续录音。" }
+    fun playPhone(word: JSONObject, id: String) {
+        if (recording || busy || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        stopPlayback()
+        referencePlaying = true
+        playMedia("音素示范播放失败", word.wordId()) { media ->
+            context.assets.openFd("pronunciation-phones/$id.ogg").use { src ->
+                media.setDataSource(src.fileDescriptor, src.startOffset, src.length)
+            }
+        }
     }
 
-    LaunchedEffect(selected, autoReference, ttsReady, tab) {
+    LaunchedEffect(current?.wordId(), autoReference, tab) {
         val word = current
-        if (word != null && autoReference && ttsReady && tab == PronunciationTab.TRAIN && !recording) playReference(word)
+        if (word != null && autoReference && tab == PronunciationTab.TRAIN && !recording) playReference(word)
     }
 
     fun moveForward(wrap: Boolean, onlyUnrecorded: Boolean = false) {
@@ -334,7 +351,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
 
     fun startRecording() {
         val word = current ?: return
-        if (recording || busy || ttsId != null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (recording || busy || referencePlaying || !canCapture || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         if (tab == PronunciationTab.ARCHIVE && !archiveRetest) return
         val id = word.wordId()
         val note = transcript
@@ -373,23 +390,36 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
 
     fun playAttempt(attempt: JSONObject) {
         if (recording || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
-        try {
-            stopPlayback()
-            val file = store.audioFile(attempt.getString("attempt_id"))
-            check(file.isFile) { "本地录音不可用" }
-            val media = MediaPlayer()
-            player = media
-            media.setDataSource(file.absolutePath)
-            media.setOnPreparedListener { prepared -> if (player === prepared && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) prepared.start() }
-            media.setOnCompletionListener { complete -> if (player === complete) { player = null; complete.release() } }
-            media.setOnErrorListener { failed, _, _ ->
-                if (player === failed) { player = null; failed.release(); message = "录音回听失败" }
-                true
-            }
-            media.prepareAsync()
-        } catch (e: Exception) {
-            stopPlayback()
-            message = e.message ?: "播放失败"
+        stopPlayback()
+        val file = store.audioFile(attempt.getString("attempt_id"))
+        if (!file.isFile) {
+            playbackNotice = "本地录音不可用"
+            return
+        }
+        playMedia("录音回听失败") { it.setDataSource(file.absolutePath) }
+    }
+
+    fun changeDeferred(word: JSONObject, park: Boolean) {
+        if (recording || busy) return
+        stopPlayback()
+        busy = true
+        scope.launch {
+            try {
+                val snapshot = withContext(Dispatchers.IO) { store.setDeferred(word.wordId(), park) }
+                view = snapshot
+                val nextGrid = if (park) snapshot.activeWords().let { eligible ->
+                    if (!weakOnly) eligible else eligible.filter { w ->
+                        w.attempts().any { !it.withheld() && it.optJSONObject("result")?.optString("status") in weakStatuses }
+                    }
+                } else snapshot.deferredWords()
+                val next = nextGrid.firstOrNull { it.wordId() > word.wordId() } ?: nextGrid.firstOrNull()
+                select(next?.wordId() ?: 0)
+                if (next != null) scope.launch { gridState.scrollToItem(nextGrid.indexOf(next).coerceAtLeast(0)) }
+                message = if (park) "#${word.wordId()} 已跳过，编号和录音保留。"
+                    else "#${word.wordId()} 已放回练习。"
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { message = "更改失败：" + (e.message ?: "无法保存") }
+            finally { busy = false }
         }
     }
 
@@ -439,6 +469,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                     for (entry in PronunciationTab.entries) {
                         val count = when (entry) {
                             PronunciationTab.TRAIN -> " " + active.size
+                            PronunciationTab.DEFERRED -> " " + deferred.size
                             PronunciationTab.ARCHIVE -> " " + completed.size
                             PronunciationTab.SUMMARY -> ""
                         }
@@ -463,7 +494,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                     if (unverifiable > 0) "待核实 " + unverifiable else null,
                 ).joinToString(" · ")
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val info = listOf(queue, message).filter { it.isNotBlank() }.joinToString("\n")
+                    val info = listOf(queue, playbackNotice.ifBlank { message }).filter { it.isNotBlank() }.joinToString("\n")
                     Text(info.ifBlank { if (submitted.isEmpty()) "本机练习" else "已上传 " + submitted.size + " 条" },
                         modifier = Modifier.weight(1f).heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -484,7 +515,8 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                         item {
                             Text("累计独立通过 / 旧版归档 " + completed.size + " 词", style = MaterialTheme.typography.titleMedium)
                             Text("练习池 ${active.size} 词 · 目标容量 $POOL_SIZE")
-                            if (active.size > POOL_SIZE) Text("复核词已回到练习池，暂多 ${active.size - POOL_SIZE} 词，原编号和录音均保留。")
+                            Text("未完成 ${deferred.size} 词 · 不占练习位")
+                            if (active.size > POOL_SIZE) Text("词条回到练习池后暂多 ${active.size - POOL_SIZE} 词，原编号和录音均保留。")
                             if (active.size < POOL_SIZE) Text("候选词不足 ${POOL_SIZE - active.size} 个，可请 Dot 补词。")
                             val independent = submitted.count { (_, a) ->
                                 a.optJSONObject("result")?.optString("status") == "green" && !a.optBoolean("reference_played") &&
@@ -538,9 +570,16 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                         PronunciationHeading(word.wordId(), word.wordText(), stage, ready) { history = true }
                                         PronunciationComparisonStrip(word = word.wordText(),
                                             heard = parsePronunciationHeard(result?.optJSONObject("heard")), enabled = ready,
-                                            playStandard = if (ttsReady) ({ playReference(word) }) else null,
+                                            useKk = useKk,
+                                            onNotation = { useKk = !useKk; prefs.edit().putBoolean("pronunciation_kk", useKk).apply() },
+                                            playStandard = { playReference(word) },
                                             playOriginal = if (attempt != null) ({ playAttempt(attempt) }) else null,
+                                            playPhone = { playPhone(word, it) },
                                             onOpen = { openComparison(word, attempt) })
+                                        if (tab == PronunciationTab.DEFERRED) {
+                                            Text("录音可照常上传、同步分析。放回时不挤掉其他词。", style = MaterialTheme.typography.bodySmall)
+                                            OutlinedButton(onClick = { changeDeferred(word, false) }, enabled = ready) { Text("放回练习") }
+                                        }
                                         if (tab == PronunciationTab.ARCHIVE && !archiveRetest) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(if (word.wordId() in due.map { it.wordId() }) "可复测" else if (lastRetest == null) "尚未复测"
@@ -552,7 +591,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                         if (tab == PronunciationTab.TRAIN || archiveRetest) {
                                             PronunciationInput(transcript, { transcript = it.take(500) }, ready, recording, levels)
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Button(enabled = !busy && ttsId == null && canCapture, onClick = {
+                                                Button(enabled = !busy && !referencePlaying && canCapture, onClick = {
                                                     if (recording) captureStop?.set(true)
                                                     else {
                                                         focus.clearFocus()
@@ -572,13 +611,21 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                                     if (recording) abortCapture()
                                                     else if (archiveRetest) archiveRetest = false else moveForward(wrap = true)
                                                 }) { Text(if (recording || archiveRetest) "取消" else "下一词") }
+                                                if (tab == PronunciationTab.TRAIN && !recording) {
+                                                    TextButton(onClick = { changeDeferred(word, true) }, enabled = ready) { Text("跳过") }
+                                                }
                                             }
                                         }
                                         PronunciationFeedback(pronunciationFeedback(result), compact = cardLimit < 340.dp)
                                     }
                                 }
                             } else if (grid.isEmpty()) {
-                                Text(if (tab == PronunciationTab.ARCHIVE) "暂无已完成词" else if (weakOnly) "暂无待练弱点词" else "训练池暂无词")
+                                Text(when {
+                                    tab == PronunciationTab.ARCHIVE -> "暂无已完成词"
+                                    tab == PronunciationTab.DEFERRED -> "暂无跳过的词"
+                                    weakOnly -> "暂无待练弱点词"
+                                    else -> "训练池暂无词"
+                                })
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 PronunciationLegend(counts, Modifier.weight(1f).heightIn(min = 36.dp), stages[selected])
@@ -614,7 +661,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                         autoReference = it; prefs.edit().putBoolean("reference", it).apply()
                         if (!it) stopPlayback()
                     })
-                    Text("自动播放标准音（听过后 10 分钟内计跟读）")
+                    Text("自动播放 Google 发音（听过后 10 分钟内计跟读）")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(autoStop, onCheckedChange = { autoStop = it; prefs.edit().putBoolean("pronunciation_auto_stop", it).apply() })
@@ -675,8 +722,12 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 attemptLabel = if (attempt == null) "本题尚未录音" else
                     (if (attempt.optBoolean("retest")) "复测" else "练习") + " · " + pronunciationStageLabel(root.pronunciationStageFor(attempt)),
                 heard = heard, onClose = { comparison = null; stopPlayback() },
-                playStandard = if (ttsReady) ({ playReference(word) }) else null,
+                useKk = useKk,
+                onNotation = { useKk = !useKk; prefs.edit().putBoolean("pronunciation_kk", useKk).apply() },
+                playStandard = { playReference(word) },
                 playOriginal = if (attempt != null) ({ playAttempt(attempt) }) else null,
+                playPhone = { playPhone(word, it) },
+                playbackNotice = playbackNotice,
                 syncThisBatch = if (batchId in uploadedIds) ({ syncAnalysis(batchId) }) else null,
                 syncText = comparisonSyncText,
                 busy = busy,

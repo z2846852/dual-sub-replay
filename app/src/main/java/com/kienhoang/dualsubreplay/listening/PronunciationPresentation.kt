@@ -8,7 +8,8 @@ internal fun pronunciationStage(status: String, result: JSONObject?): String {
     if (result == null || result.optBoolean("withdrawn") || result.optBoolean("provisional")) return "review"
     val heard = parsePronunciationHeard(result.optJSONObject("heard"))
     return when (heard?.mode) {
-        "ipa_estimate", "approximate" -> "heard"
+        "ipa_estimate" -> "heard"
+        "approximate" -> "impression"
         else -> "uncertain"
     }
 }
@@ -28,7 +29,8 @@ internal fun pronunciationStageLabel(status: String): String = when (status) {
     "red" -> "明显错误"
     "assisted" -> "跟读达标"
     "local" -> "仅本机"
-    "heard" -> "已听辨"
+    "heard" -> "听辨未评分"
+    "impression" -> "仅有听感"
     "review" -> "待核实"
     "uncertain" -> "不确定"
     "pending" -> "待分析"

@@ -117,7 +117,9 @@ internal fun JSONObject.retestDue(now: Long): Boolean {
     return now - millis >= PRONUNCIATION_RETEST_AFTER_MILLIS
 }
 internal fun JSONObject.outcome() = latest()?.optJSONObject("result")?.optString("status").orEmpty()
-internal fun JSONObject.activeWords() = words().filter { it.outcome() != "green" }
+internal fun JSONObject.deferred() = optBoolean("deferred")
+internal fun JSONObject.activeWords() = words().filter { !it.deferred() && it.outcome() != "green" }
+internal fun JSONObject.deferredWords() = words().filter { it.deferred() && it.outcome() != "green" }
 internal fun JSONObject.completedWords() = words().filter { it.outcome() == "green" }
 internal fun JSONObject.wordId() = getInt("word_id")
 internal fun JSONObject.wordText() = getString("word")
@@ -201,6 +203,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
         require(validPronunciationWav(wav)) { "没有有效录音" }
         val word = state.words().firstOrNull { it.wordId() == id } ?: error("词条不存在")
         require((word.outcome() == "green") == retest) { "此词状态已变化，请重新选择" }
+        require(retest || !word.deferred()) { "请先把词放回练习" }
         val attemptId = UUID.randomUUID().toString()
         val audio = AtomicFile(audioFile(attemptId))
         val stream = audio.startWrite()
@@ -225,6 +228,19 @@ internal class PronunciationStore private constructor(private val dir: File, ros
             audio.delete()
             throw e
         }
+    }
+
+    // Parking a word never changes its attempt status, upload eligibility, permanent ID or WAV.
+    @Synchronized fun setDeferred(wordId: Int, deferred: Boolean): JSONObject {
+        change { root ->
+            val word = root.words().firstOrNull { it.wordId() == wordId } ?: error("词条不存在")
+            require(word.outcome() != "green") { "此词已完成，请重新选择" }
+            if (deferred) {
+                word.put("deferred", true)
+                refill(root)
+            } else word.remove("deferred")
+        }
+        return snapshot()
     }
 
     @Synchronized fun setWithheld(id: String, value: Boolean) = change { root ->
@@ -302,7 +318,12 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                     else -> status
                 }
                 val old = attempt.optJSONObject("result")
-                val mayReplace = old == null || (old.optBoolean("provisional") && !provisional)
+                // A blind listen is not a score. Allow an explicitly synced, newly evidenced
+                // grade for that WAV; never revise an existing grade through this path.
+                val newGrade = old != null && old.optString("status") == "uncertain" &&
+                    word.deferred() && verified && effectiveStatus != "uncertain" &&
+                    evidence != old.optString("evidence")
+                val mayReplace = old == null || (old.optBoolean("provisional") && !provisional) || newGrade
                 var changed = false
                 if (mayReplace) {
                     val note = if (provisional && status != "uncertain") "缺少可核对的原音摘要或听辨依据，暂不判定。" else item.optString("note").take(2400)
@@ -311,10 +332,19 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                             (values.opt(index) as? String)?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
                         }
                     }.orEmpty() else emptyList()
-                    attempt.put("result", JSONObject().put("status", effectiveStatus)
+                    val replacement = JSONObject().put("status", effectiveStatus)
                         .put("note", note).put("evidence", if (verified) evidence else "")
                         .put("received_at", Instant.now().toString())
-                        .put("provisional", provisional).put("error_tags", JSONArray(tags)))
+                        .put("provisional", provisional).put("error_tags", JSONArray(tags))
+                    if (newGrade && !old!!.optBoolean("provisional")) {
+                        replacement.put("prior_listening", old)
+                        val previousHeard = parsePronunciationHeard(old.optJSONObject("heard"))
+                        val newHeard = parsePronunciationHeard(item.optJSONObject("heard"))
+                        (newHeard?.takeIf { it.mode != "uncertain" } ?: previousHeard)?.let {
+                            replacement.put("heard", it.asJson())
+                        }
+                    }
+                    attempt.put("result", replacement)
                     scoreChanges++
                     changed = true
                 }
@@ -677,10 +707,11 @@ internal class PronunciationCloud internal constructor(
             val state = store.snapshot()
             val uploaded = state.batches().filter { it.optBoolean("uploaded") }
             val attempts = state.allAttempts().map { it.second }
-            val pending = attempts.filter {
-                val result = it.optJSONObject("result")
-                result == null || result.optBoolean("provisional")
-            }.mapTo(HashSet()) { it.optString("batch_id") }
+            val pending = state.allAttempts().filter { (word, attempt) ->
+                val result = attempt.optJSONObject("result")
+                result == null || result.optBoolean("provisional") ||
+                    (word.deferred() && result.optString("status") == "uncertain")
+            }.mapTo(HashSet()) { (_, attempt) -> attempt.optString("batch_id") }
             val uploadedIds = uploaded.map { it.getString("batch_id") }
             if (requestedBatchId != null && requestedBatchId !in uploadedIds) {
                 return@withContext "这批录音尚未确认上传。"

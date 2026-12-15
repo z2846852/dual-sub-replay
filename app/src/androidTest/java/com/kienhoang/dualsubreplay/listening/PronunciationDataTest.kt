@@ -48,6 +48,64 @@ class PronunciationDataTest {
         return store.prepareBatches(ids).last().also { store.markUploaded(it) }
     }
 
+    @Test fun deferredWordsFreeCapacityWithoutDeletingHistoryOrChangingSubmission() {
+        val dir = tmp.newFolder()
+        val roster = core + "skylight"
+        var store = PronunciationStore.isolated(dir, roster)
+        val wav = syntheticWav()
+        store.addAttempt(1, "unchanged", false, wav, false)
+        val before = store.snapshot().words().first().attempts().single()
+        val after = store.setDeferred(1, true)
+        assertEquals(362, after.activeWords().size)
+        assertEquals(363, after.activeWords().last().wordId())
+        assertEquals("skylight", after.activeWords().last().wordText())
+        assertEquals(listOf(1), after.deferredWords().map { it.wordId() })
+        assertEquals(before.toString(), after.deferredWords().single().attempts().single().toString())
+        store = PronunciationStore.isolated(dir, roster)
+        assertArrayEquals(wav, store.readAudio(before))
+        val batch = uploadSynthetic(store)
+        val restored = store.setDeferred(1, false)
+        assertEquals(363, restored.activeWords().size)
+        assertEquals(1, restored.activeWords().first().wordId())
+        assertTrue(restored.deferredWords().isEmpty())
+        assertEquals(batch, restored.activeWords().first().attempts().single().getString("batch_id"))
+    }
+
+    @Test fun onlyNewVerifiedEvidenceCanScorePriorBlindListeningOfDeferredWord() {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(2, "", true, syntheticWav(), false)
+        val batch = uploadSynthetic(store)
+        val word = store.setDeferred(2, true).deferredWords().single()
+        val attempt = word.attempts().single()
+        val id = attempt.getString("attempt_id")
+        val hashes = mapOf(id to hash(syntheticWav()))
+        val blind = item(word, attempt, "uncertain").put("heard",
+            PronunciationHeard("ipa_estimate", "dʒɑvə", "", emptyList()).asJson())
+        val first = result(batch, blind)
+        assertEquals(1, store.importResult(batch, first, emptyList(), hashes))
+        assertEquals(0, store.importResult(batch, result(batch, item(word, attempt, "green")), emptyList(), hashes))
+        val later = item(word, attempt, "green").put("evidence", "有新的原音判断依据")
+        assertEquals(0, store.importResult(batch, result(batch, later), emptyList(), emptyMap()))
+        assertEquals(1, store.importResult(batch, result(batch, later), emptyList(), hashes))
+        val revised = store.snapshot().deferredWords().single().latest()!!.getJSONObject("result")
+        assertEquals("assisted", revised.getString("status"))
+        assertEquals("uncertain", revised.getJSONObject("prior_listening").getString("status"))
+        assertEquals("dʒɑvə", revised.getJSONObject("heard").getString("ipa"))
+        assertEquals(0, store.importResult(batch, result(batch, later.put("status", "red")), emptyList(), hashes))
+    }
+
+    @Test fun bundledPhonemeCanOpenAsAnUncompressedAndroidAsset() {
+        val assets = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.assets
+        val paths = assets.list("pronunciation-phones").orEmpty().filter { it.endsWith(".ogg") }
+        assertTrue(paths.size > 39)
+        paths.forEach { file ->
+            assets.openFd("pronunciation-phones/$file").use { assertTrue(it.length > 1024) }
+            assets.open("pronunciation-phones/$file").use {
+                assertEquals("OggS", String(it.readNBytes(4), Charsets.US_ASCII))
+            }
+        }
+    }
+
     @Test fun firstInstallNumbersEveryOriginalWord() {
         val store = PronunciationStore.isolated(tmp.newFolder(), core)
         val words = store.snapshot().activeWords()
