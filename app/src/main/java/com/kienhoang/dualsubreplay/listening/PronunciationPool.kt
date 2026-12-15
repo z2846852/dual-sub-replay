@@ -22,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -414,7 +415,8 @@ internal fun PronunciationPoolDialog(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var view by remember(store) { mutableStateOf(store.snapshot()) }
     var tab by remember { mutableStateOf("active") }
-    var selected by remember { mutableStateOf(view.activeWords().firstOrNull()?.wordId() ?: 0) }
+    var selected by remember { mutableStateOf(view.activeWords().firstOrNull { it.wordId() == prefs.getInt("selected", 0) }?.wordId() ?: view.activeWords().firstOrNull { it.latest() == null }?.wordId() ?: view.activeWords().firstOrNull()?.wordId() ?: 0) }
+    val listState = rememberLazyListState()
     var transcript by remember { mutableStateOf("") }
     var autoReference by remember { mutableStateOf(prefs.getBoolean("reference", true)) }
     var autoNext by remember { mutableStateOf(prefs.getBoolean("next", true)) }
@@ -481,6 +483,7 @@ internal fun PronunciationPoolDialog(onClose: () -> Unit) {
         tts?.stop(); ttsSpeaking = false
         player?.release(); player = null
         selected = id
+        if (tab == "active") prefs.edit().putInt("selected", id).apply()
         transcript = ""
         playedId = 0
         levels = List(48) { 0f }
@@ -543,7 +546,7 @@ internal fun PronunciationPoolDialog(onClose: () -> Unit) {
     fun switchTab(value: String) {
         if (busy || recording) return
         tab = value
-        if (value == "active") select(active.firstOrNull()?.wordId() ?: 0)
+        if (value == "active") select(active.firstOrNull { it.wordId() == prefs.getInt("selected", 0) }?.wordId() ?: active.firstOrNull()?.wordId() ?: 0)
         if (value == "completed") select(completed.lastOrNull()?.wordId() ?: 0)
     }
 
@@ -556,6 +559,7 @@ internal fun PronunciationPoolDialog(onClose: () -> Unit) {
             }
         }) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp),
+                state = listState,
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -586,9 +590,9 @@ internal fun PronunciationPoolDialog(onClose: () -> Unit) {
                                 catch (e: Exception) { message = "同步失败：" + (e.message ?: "未知错误") }
                                 finally {
                                     view = store.snapshot()
+                                    busy = false
                                     if (tab == "active" && view.activeWords().none { it.wordId() == selected })
                                         select(view.activeWords().firstOrNull()?.wordId() ?: 0)
-                                    busy = false
                                 }
                             }
                         }, modifier = Modifier.weight(1f)) { Text("同步分析") }
@@ -661,7 +665,10 @@ internal fun PronunciationPoolDialog(onClose: () -> Unit) {
                                 Box(Modifier.weight(1f).height(33.dp)
                                     .background(statusColor(status), RoundedCornerShape(5.dp))
                                     .then(if (selected == word.wordId()) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(5.dp)) else Modifier)
-                                    .clickable(enabled = !recording && !busy) { select(word.wordId()) }
+                                    .clickable(enabled = !recording && !busy) {
+                                        select(word.wordId())
+                                        scope.launch { listState.animateScrollToItem(1) }
+                                    }
                                     .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
                                     Text(word.wordId().toString(), color = Color(0xFF202124), style = MaterialTheme.typography.labelSmall,
                                         textAlign = TextAlign.Center, maxLines = 1)
