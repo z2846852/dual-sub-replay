@@ -1,0 +1,270 @@
+package com.kienhoang.dualsubreplay.listening
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.UUID
+
+class PronunciationDataTest {
+    @get:Rule val tmp = TemporaryFolder()
+    // No microphone, PAT, GitHub writes, or user recordings. Use an ASCII-only synthetic roster.
+    private val core = (1..358).map { "word" + alphabetic(it) } + listOf("decide", "language")
+
+    private fun alphabetic(input: Int): String {
+        var value = input
+        val output = StringBuilder()
+        while (value > 0) { output.append(('a'.code + value.mod(26)).toChar()); value /= 26 }
+        return output.toString()
+    }
+
+    private fun syntheticWav(): ByteArray = ByteBuffer.allocate(44 + 8000).order(ByteOrder.LITTLE_ENDIAN)
+        .put("RIFF".toByteArray()).putInt(36 + 8000).put("WAVEfmt ".toByteArray())
+        .putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000)
+        .putShort(2).putShort(16).put("data".toByteArray()).putInt(8000)
+        .apply { repeat(4000) { putShort(if (it % 16 < 8) 1600.toShort() else (-1600).toShort()) } }.array()
+
+    private fun hash(bytes: ByteArray) =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    private fun item(word: JSONObject, attempt: JSONObject, status: String): JSONObject =
+        JSONObject().put("attempt_id", attempt.getString("attempt_id"))
+            .put("word_id", word.wordId()).put("word", word.wordText())
+            .put("status", status).put("audio_reviewed", true).put("audio_sha256", hash(syntheticWav()))
+            .put("evidence", "测试标记，不代表真实语音判断").put("note", "测试")
+
+    private fun result(batch: String, vararg items: JSONObject, candidates: List<String> = emptyList()): JSONObject =
+        JSONObject().put("schema_version", 1).put("batch_id", batch).put("items", JSONArray(items.toList()))
+            .put("candidates", JSONArray(candidates))
+
+    private fun uploadSynthetic(store: PronunciationStore): String {
+        val ids = store.snapshot().allAttempts().mapTo(HashSet()) { (_, a) -> a.getString("attempt_id") }
+        return store.prepareBatches(ids).last().also { store.markUploaded(it) }
+    }
+
+    @Test fun firstInstallNumbersEveryOriginalWord() {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        val words = store.snapshot().activeWords()
+        assertEquals(362, words.size)
+        assertEquals((1..362).toList(), words.map { it.wordId() })
+        assertEquals(listOf("driver", "Java") + core, words.map { it.wordText() })
+    }
+
+    @Test fun legacyMigrationPreservesIdsRecordsAndAddsOriginalCandidates() {
+        val dir = tmp.newFolder()
+        val words = (listOf("driver", "Java") + core).take(360).mapIndexed { index, word ->
+            JSONObject().put("word_id", index + 1).put("word", word).put("attempts", JSONArray())
+        }
+        val attempt = JSONObject().put("attempt_id", UUID.randomUUID().toString())
+            .put("transcript", "").put("reference_played", false).put("created_at", "2026-12-01T02:30:00Z")
+        words[1].getJSONArray("attempts").put(attempt)
+        val old = JSONObject().put("schema_version", 1).put("next_word_id", 361).put("words", JSONArray(words))
+            .put("candidates", JSONArray(listOf("decide", "language", "drizzle"))).put("batches", JSONArray())
+        File(dir, "state.json").writeText(old.toString())
+        val wav = File(dir, attempt.getString("attempt_id") + ".wav")
+        wav.writeBytes(syntheticWav())
+        val upgraded = PronunciationStore.isolated(dir, core)
+        val state = upgraded.snapshot()
+        assertEquals(362, state.activeWords().size)
+        assertEquals("decide", state.words()[360].wordText())
+        assertEquals("language", state.words()[361].wordText())
+        assertEquals(attempt.toString(), state.words()[1].attempts().single().toString())
+        assertArrayEquals(syntheticWav(), wav.readBytes())
+        assertEquals(state.toString(), PronunciationStore.isolated(dir, core).snapshot().toString())
+    }
+
+    @Test fun oldGreenCannotHideNewAttemptAndAssistedDoesNotArchive() {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val oldBatch = uploadSynthetic(store)
+        store.addAttempt(1, "IME ignored", true, syntheticWav(), false)
+        val newBatch = uploadSynthetic(store)
+        val word = store.snapshot().activeWords().first()
+        val first = word.attempts().first()
+        val last = word.attempts().last()
+        val hashes = word.attempts().associate { it.getString("attempt_id") to hash(syntheticWav()) }
+        store.importResult(oldBatch, result(oldBatch, item(word, first, "green")), listOf("fallback"), hashes)
+        assertEquals("pending", store.snapshot().displayStatus(store.snapshot().words().first()))
+        store.importResult(newBatch, result(newBatch, item(word, last, "green")), listOf("fallback"), hashes)
+        assertEquals("assisted", store.snapshot().words().first().outcome())
+        assertTrue(store.snapshot().completedWords().isEmpty())
+        assertEquals("green", store.snapshot().words().first().attempts().first().getJSONObject("result").getString("status"))
+    }
+
+    @Test fun noEvidenceNoGreenAndVerifiedCorrectionArchivesThenRetestDoesNotReopen() {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val batch = uploadSynthetic(store)
+        val word = store.snapshot().words().first()
+        val attempt = word.attempts().single()
+        val id = attempt.getString("attempt_id")
+        val good = item(word, attempt, "green")
+        val bad = JSONObject(good.toString()).put("audio_sha256", "wrong")
+        val hashes = mapOf(id to hash(syntheticWav()))
+        assertEquals(1, store.importResult(batch, result(batch, bad), listOf("fallback"), hashes))
+        assertEquals("uncertain", store.snapshot().words().first().outcome())
+        assertEquals(362, store.snapshot().activeWords().size)
+        assertEquals(1, store.importResult(batch, result(batch, good, candidates = listOf("drive", "driver")), listOf("fallback"), hashes))
+        assertEquals("green", store.snapshot().completedWords().single().outcome())
+        assertEquals("drive", store.snapshot().activeWords().last().wordText())
+        assertEquals(363, store.snapshot().activeWords().last().wordId())
+        assertEquals(0, store.importResult(batch, result(batch, item(word, attempt, "red")), listOf("fallback"), hashes))
+        store.addAttempt(1, "", false, syntheticWav(), true)
+        val retestBatch = uploadSynthetic(store)
+        val archived = store.snapshot().completedWords().single()
+        val retest = archived.attempts().last()
+        store.importResult(retestBatch, result(retestBatch, item(archived, retest, "yellow")), listOf("fallback"),
+            mapOf(retest.getString("attempt_id") to hash(syntheticWav())))
+        assertEquals(362, store.snapshot().activeWords().size)
+        assertEquals("yellow", store.snapshot().completedWords().single().latestRetest()?.getJSONObject("result")?.getString("status"))
+    }
+
+    @Test fun capsNewBatchesAndSkipsMissingOrWithheldAudio() {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        for (i in 1..84) store.addAttempt(i, "", false, syntheticWav(), false)
+        val entries = store.snapshot().allAttempts().map { it.second }
+        val ids = entries.mapTo(HashSet()) { it.getString("attempt_id") }
+        store.setWithheld(entries.first().getString("attempt_id"), true)
+        store.audioFile(entries[1].getString("attempt_id")).delete()
+        val chunks = store.prepareBatches(ids)
+        assertEquals(2, chunks.size)
+        val stored = store.snapshot().allAttempts().map { it.second }
+        assertEquals(80, stored.count { it.optString("batch_id") == chunks[0] })
+        assertEquals(2, stored.count { it.optString("batch_id") == chunks[1] })
+        assertEquals(2, stored.count { it.optString("batch_id").isEmpty() })
+        assertEquals(chunks, store.prepareBatches(ids))
+    }
+
+    @Test fun silentOrBriefCaptureNeverQualifies() {
+        val silent = PronunciationVoiceGate()
+        repeat(250) { silent.add(512, 0f) }
+        assertFalse(silent.audible())
+        assertFalse(silent.readyToStop())
+        val voiced = PronunciationVoiceGate()
+        voiced.add(512, 0.05f)
+        assertFalse(voiced.audible())
+        repeat(4) { voiced.add(512, 0.05f) }
+        assertTrue(voiced.audible())
+        assertFalse(voiced.readyToStop())
+        repeat(24) { voiced.add(512, 0f) }
+        assertTrue(voiced.readyToStop())
+    }
+    private class FakeGitHub {
+        val written = LinkedHashMap<String, ByteArray>()
+        val calls = ArrayList<Pair<String, String>>()
+        var timeoutAfterChunkPut = false
+        var isPrivate = true
+
+        private fun ghSha(bytes: ByteArray): String {
+            val prefix = ("blob " + bytes.size + "\u0000").toByteArray()
+            return MessageDigest.getInstance("SHA-1").digest(prefix + bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+        }
+
+        fun open(url: java.net.URL): java.net.HttpURLConnection = object : java.net.HttpURLConnection(url) {
+            val sent = java.io.ByteArrayOutputStream()
+            var response = ByteArray(0)
+            override fun connect() = Unit
+            override fun usingProxy() = false
+            override fun disconnect() = Unit
+            override fun getOutputStream() = sent
+            override fun getInputStream() = response.inputStream()
+            private fun metadata(bytes: ByteArray) = JSONObject().put("sha", ghSha(bytes)).put("size", bytes.size)
+            override fun getResponseCode(): Int {
+                check(url.host == "api.github.com")
+                check(getRequestProperty("Authorization") == "Bearer test-token")
+                val prefix = "/repos/z2846852/english"
+                val suffix = url.path.removePrefix(prefix)
+                check(url.path.startsWith(prefix))
+                calls.add(requestMethod to suffix)
+                if (suffix.isBlank()) {
+                    response = JSONObject().put("full_name", "z2846852/english").put("private", isPrivate).toString().toByteArray()
+                    return 200
+                }
+                check(suffix.startsWith("/contents/"))
+                if (requestMethod == "GET") {
+                    val file = written[suffix] ?: return 404
+                    response = if (getRequestProperty("Accept") == "application/vnd.github.raw+json") file else metadata(file).toString().toByteArray()
+                    return 200
+                }
+                check(requestMethod == "PUT")
+                if (written.containsKey(suffix)) return 409
+                val json = JSONObject(sent.toString(Charsets.UTF_8.name()))
+                check(json.getString("branch") == "main" && !json.has("sha"))
+                val bytes = java.util.Base64.getDecoder().decode(json.getString("content"))
+                written[suffix] = bytes
+                if (timeoutAfterChunkPut && suffix.endsWith(".zip")) {
+                    timeoutAfterChunkPut = false
+                    throw java.net.SocketTimeoutException("synthetic accepted-then-timeout")
+                }
+                response = JSONObject().put("content", metadata(bytes)).toString().toByteArray()
+                return 201
+            }
+        }
+    }
+
+    @Test fun syntheticRoundTripAndVerifiedRetryUseRealTransportCode() = kotlinx.coroutines.runBlocking {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val a = store.snapshot().allAttempts().single().second
+        val id = a.getString("attempt_id")
+        val git = FakeGitHub()
+        val cloud = PronunciationCloud({ "test-token" }, git::open)
+        git.isPrivate = false
+        assertTrue(runCatching { cloud.upload(store, setOf(id)) {} }.isFailure)
+        assertFalse(git.calls.any { (method, _) -> method == "PUT" })
+        git.isPrivate = true
+        git.timeoutAfterChunkPut = true
+        assertTrue(cloud.upload(store, setOf(id)) {}.contains("已验证上传 1 条"))
+        val files = git.written.keys.toList()
+        assertTrue(files[0].endsWith("chunk-001.zip"))
+        assertTrue(files[1].endsWith("manifest.json"))
+        val remote = JSONObject(git.written.getValue(files[1]).toString(Charsets.UTF_8))
+        val batch = remote.getString("batch_id")
+        val entry = remote.getJSONArray("attempts").getJSONObject(0)
+        assertEquals(id, entry.getString("attempt_id"))
+        assertEquals(hash(syntheticWav()), entry.getString("audio_sha256"))
+        assertEquals(hash(git.written.getValue(files[0])), entry.getString("chunk_sha256"))
+        val zip = java.util.zip.ZipInputStream(git.written.getValue(files[0]).inputStream())
+        zip.use { assertEquals(id + ".wav", it.nextEntry.name); assertArrayEquals(syntheticWav(), it.readBytes()) }
+
+        val word = store.snapshot().words().first()
+        git.written["/contents/data/pronunciation/results/" + batch + ".json"] =
+            result(batch, item(word, a, "green"), candidates = listOf("drive")).toString().toByteArray()
+        assertTrue(cloud.pull(store).contains("1 条新分析"))
+        assertEquals("green", store.snapshot().completedWords().single().outcome())
+        assertEquals("drive", store.snapshot().activeWords().last().wordText())
+        assertTrue(cloud.pull(store).contains("0 条新分析"))
+        assertEquals(2, git.calls.count { (method, _) -> method == "PUT" })
+    }
+
+    @Test fun incompatibleChunkDoesNotStopGoodBatchOrPublishWrongManifest() = kotlinx.coroutines.runBlocking {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        for (id in 1..81) store.addAttempt(id, "", false, syntheticWav(), false)
+        val consented = store.snapshot().allAttempts().mapTo(HashSet()) { it.second.getString("attempt_id") }
+        val batches = store.prepareBatches(consented)
+        val git = FakeGitHub()
+        val cloud = PronunciationCloud({ "test-token" }, git::open)
+        val root = "/contents/data/pronunciation/submissions/"
+        val zipped = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(zipped).use { zip ->
+            for (attemptId in consented.take(10)) {
+                zip.putNextEntry(java.util.zip.ZipEntry(attemptId + ".wav"))
+                zip.write(syntheticWav())
+                zip.closeEntry()
+            }
+        }
+        val source = zipped.toByteArray()
+        git.written[root + batches[0] + "/chunk-001.zip"] = source.copyOf(source.size - 22)
+        assertTrue(cloud.upload(store, consented) {}.contains("已验证上传 1 条"))
+        assertFalse(git.written.containsKey(root + batches[0] + "/manifest.json"))
+        assertTrue(git.written.containsKey(root + batches[1] + "/manifest.json"))
+        assertFalse(store.snapshot().batches().first().optBoolean("uploaded"))
+        assertTrue(store.snapshot().batches().last().optBoolean("uploaded"))
+    }
+}

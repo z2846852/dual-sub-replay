@@ -84,9 +84,11 @@ Replay 的兼容差分工具、更新策略、磁盘缓存和测试报告已归�
 
 **验证边界：**上述内容是当前 `main` 中有实现的行为，不保证所有输入法、网络和手机机型已完成真机测试；当前最新可安装版本及构建状态请以 [Releases](https://github.com/z2846852/dual-sub-replay/releases/latest) 和 [Actions](https://github.com/z2846852/dual-sub-replay/actions/workflows/personal-fast-apk.yml) 为准，避免把 README 的描述当作现场构建结果。
 
-## 发音消消乐（第一版，待构建与真机验证）
+## 发音消消乐（362 词）
 
-English 首页新增独立「发音消消乐 · 360 词」，不改原英英词汇训练。首批优先 driver、Java，之后复用原 360 高频词顺序；编号一旦分配不重复使用。可点击编号格子定位，输入法文字可选，原始 16 kHz 单声道 WAV 必须录入，显示实时波形。本机英文 TTS 和静音自动结束/下一词可以关闭。录音及尝试独立持久化；仅用户手动上传时以 ZIP 分包发往已确认私有的 English 仓库。手动同步 Dot/Astra 写入的分析，绿色移入已完成，红黄与不确定留在池中；优先补入 AI 候选，不足时使用 English 已发布的 3000 高频词表。候选不足时明确显示缺口。历史录音保留，显示总览、弱点及批次强化建议。没有内置 Astra API，也不把输入法转写当发音正确的证据。详见 [私有 English 交换协议](https://github.com/z2846852/english/blob/main/docs/pronunciation-pool-v1.md)。当前尚未完成 APK 构建、真机录音、上传或真实 Astra 分析验证；延迟复测、自动子代理调度、云端恢复未实现。
+English 首页有独立「发音消消乐」入口，不改原英英词汇训练。#1 driver、#2 Java，后接原有 360 个高频词。旧数据迁移保留编号、录音和历史。训练时可选输入法文字，必须录入原始 16 kHz 单声道 WAV；实时音量显示，静音和中断不自动跳题。点编号定位；跟读达标留在池内，独立通过且有原音依据才归档并补词。可从总览进入弱点练习和到期复测。
+
+上传前可逐条试听/排除，仅明确确认才传往私有 English；Git 历史可能保留已上传录音。手动同步 Dot/Astra 听辨结果；本应用不调用 Astra，也不把输入法识别当作通过依据。[私仓交换协议](https://github.com/z2846852/english/blob/main/docs/pronunciation-pool-v1.md)兼容旧版。Android 真机录音、上传和真实分析闭环须单独实测；不要以 APK 编译成功代替。
 
 ## 语音模块 Demo（实验）
 

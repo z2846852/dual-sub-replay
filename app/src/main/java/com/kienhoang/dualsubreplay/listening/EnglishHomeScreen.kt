@@ -118,7 +118,7 @@ internal fun EnglishHomeScreen(
             }
             item {
                 Button(onClick = { pronunciationOpen = true }, modifier = Modifier.fillMaxWidth().testTag("pronunciation_pool_open")) {
-                    Text("发音消消乐 · 360 词")
+                    Text("发音消消乐 · 362 词")
                 }
             }
             item {

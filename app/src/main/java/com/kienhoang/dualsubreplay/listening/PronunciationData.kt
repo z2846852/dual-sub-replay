@@ -1,0 +1,653 @@
+package com.kienhoang.dualsubreplay.listening
+
+import android.content.Context
+import android.util.AtomicFile
+import android.util.Base64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.time.Instant
+import java.util.Locale
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+internal const val PRONUNCIATION_POOL_SIZE = 362
+internal const val POOL_SIZE = PRONUNCIATION_POOL_SIZE
+internal const val SAMPLE_RATE = 16000
+private const val CHUNK_SIZE = 10
+private const val LEGACY_CHUNK_SIZE = 20
+private const val MAX_BATCH_SIZE = 80
+private const val MAX_AUDIO_BYTES = 44 + SAMPLE_RATE * 8 * 2
+private const val MAX_JSON_BYTES = 3 * 1024 * 1024
+private const val MAX_ZIP_BYTES = 6 * 1024 * 1024
+private val pronunciationExchange = Mutex()
+private const val REFERENCE_WINDOW_MILLIS = 10L * 60 * 1000
+internal const val PRONUNCIATION_RETEST_AFTER_MILLIS = 3L * 24 * 60 * 60 * 1000
+
+internal fun heardRecentReference(now: Long, at: Long): Boolean =
+    at > 0 && now - at in 0..REFERENCE_WINDOW_MILLIS
+
+internal fun validPronunciationWav(bytes: ByteArray): Boolean {
+    if (bytes.size !in 46..MAX_AUDIO_BYTES || bytes.size % 2 != 0) return false
+    val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+    fun ascii(at: Int, text: String) = text.indices.all { i -> bytes[at + i].toInt() == text[i].code }
+    return ascii(0, "RIFF") && header.getInt(4) == bytes.size - 8 && ascii(8, "WAVEfmt ") &&
+        header.getInt(16) == 16 && header.getShort(20).toInt() == 1 && header.getShort(22).toInt() == 1 &&
+        header.getInt(24) == SAMPLE_RATE && header.getInt(28) == SAMPLE_RATE * 2 &&
+        header.getShort(32).toInt() == 2 && header.getShort(34).toInt() == 16 &&
+        ascii(36, "data") && header.getInt(40) == bytes.size - 44
+}
+private fun ByteArray.sha256(): String =
+    MessageDigest.getInstance("SHA-256").digest(this).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
+private fun ByteArray.gitBlobSha(): String {
+    val digest = MessageDigest.getInstance("SHA-1")
+    digest.update("blob ".plus(size).plus('\u0000').toByteArray(StandardCharsets.US_ASCII))
+    return digest.digest(this).joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xff) }
+}
+private fun java.io.InputStream.readBounded(limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    while (true) {
+        val count = read(buffer)
+        if (count < 0) break
+        require(count <= limit - out.size()) { "文件超出大小限制" }
+        out.write(buffer, 0, count)
+    }
+    return out.toByteArray()
+}
+internal fun isPronunciationCandidate(word: String): Boolean =
+    word.matches(Regex("[A-Za-z][A-Za-z'\\-]{0,47}"))
+
+internal fun hasPronunciationEvidence(id: String, item: JSONObject, audioHashes: Map<String, String>): Boolean {
+    val hash = audioHashes[id] ?: return false
+    val evidence = (item.opt("evidence") as? String)?.trim().orEmpty()
+    return item.opt("audio_reviewed") == true && (item.opt("audio_sha256") as? String) == hash && evidence.isNotBlank()
+}
+
+internal class PronunciationVoiceGate(private val rate: Int = SAMPLE_RATE) {
+    private var voiced = 0
+    private var consecutiveQuiet = 0
+    private var samples = 0
+    fun add(count: Int, rms: Float) {
+        samples += count
+        // Conservative signal check, not phoneme recognition or a pass/fail pronunciation score.
+        if (rms >= 0.004f) { voiced += count; consecutiveQuiet = 0 }
+        else if (voiced > 0) consecutiveQuiet += count
+    }
+    fun audible() = samples >= rate / 8 && voiced >= rate / 20
+    fun readyToStop() = audible() && consecutiveQuiet >= rate * 3 / 4
+}
+
+internal fun JSONObject.withheld() = optBoolean("withheld")
+private const val REMOTE_ROOT = "data/pronunciation"
+internal fun JSONArray.rows(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
+internal fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }
+internal fun JSONObject.words() = getJSONArray("words").rows()
+internal fun JSONObject.attempts() = getJSONArray("attempts").rows()
+internal fun JSONObject.latest() = attempts().lastOrNull { !it.withheld() && !it.optBoolean("retest") }
+internal fun JSONObject.latestRetest() = attempts().lastOrNull { it.optBoolean("retest") && !it.withheld() }
+internal fun JSONObject.retestDue(now: Long): Boolean {
+    if (outcome() != "green") return false
+    if (latestRetest()?.let { it.optJSONObject("result") == null && !it.optBoolean("withheld") } == true) return false
+    val anchor = latestRetest() ?: latest() ?: return false
+    val stamp = anchor.optJSONObject("result")?.optString("received_at").orEmpty()
+        .ifBlank { anchor.optString("created_at") }
+    val millis = runCatching { Instant.parse(stamp).toEpochMilli() }.getOrDefault(now)
+    return now - millis >= PRONUNCIATION_RETEST_AFTER_MILLIS
+}
+internal fun JSONObject.outcome() = latest()?.optJSONObject("result")?.optString("status").orEmpty()
+internal fun JSONObject.activeWords() = words().filter { it.outcome() != "green" }
+internal fun JSONObject.completedWords() = words().filter { it.outcome() == "green" }
+internal fun JSONObject.wordId() = getInt("word_id")
+internal fun JSONObject.wordText() = getString("word")
+internal fun JSONObject.batches() = getJSONArray("batches").rows()
+internal fun JSONObject.allAttempts() = words().flatMap { word ->
+    word.attempts().map { attempt -> word to attempt }
+}
+internal fun JSONObject.displayStatus(word: JSONObject) = attemptStatus(word.latest())
+internal fun JSONObject.attemptStatus(attempt: JSONObject?): String {
+    attempt ?: return "new"
+    if (attempt.withheld()) return "local"
+    val result = attempt.optJSONObject("result")?.optString("status").orEmpty()
+    if (result.isNotBlank()) return result
+    val batch = attempt.optString("batch_id")
+    return if (batch.isNotBlank() && batches().any { it.optString("batch_id") == batch && it.optBoolean("uploaded") })
+        "pending" else "recorded"
+}
+
+/** Separate from the existing vocabulary scores; all attempt IDs and word IDs are immutable. */
+internal class PronunciationStore private constructor(private val dir: File, rosterWords: List<String>) {
+    init { check(dir.exists() || dir.mkdirs()) { "无法创建录音目录" } }
+    private val stateFile = AtomicFile(File(dir, "state.json"))
+    companion object {
+        private var instance: PronunciationStore? = null
+
+        @Synchronized fun open(context: Context): PronunciationStore =
+            instance ?: PronunciationStore(File(context.noBackupFilesDir, "pronunciation-v1"), core360Roster()).also { instance = it }
+
+        internal fun isolated(dir: File, rosterWords: List<String>): PronunciationStore = PronunciationStore(dir, rosterWords)
+    }
+    private val roster = (listOf("driver", "Java") + rosterWords).distinctBy { it.lowercase(Locale.ROOT) }
+    private var state = if (stateFile.baseFile.exists() || File(dir, "state.json.bak").exists()) {
+        JSONObject(stateFile.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }).also {
+            require(it.getInt("schema_version") == 1) { "不支持的发音记录版本" }
+            it.words(); it.batches(); it.getJSONArray("candidates")
+            if (it.optInt("pool_capacity") != POOL_SIZE) {
+                // Preserve all earlier assigned IDs. Prefer the original only for migration slots.
+                val known = it.words().mapTo(HashSet()) { word -> word.wordText().lowercase(Locale.ROOT) }
+                val old = it.getJSONArray("candidates").strings()
+                val preferred = (roster + old).filter { word -> known.add(word.lowercase(Locale.ROOT)) }
+                it.put("candidates", JSONArray(preferred)).put("pool_capacity", POOL_SIZE)
+                refill(it)
+                save(it)
+            }
+        }
+    } else {
+        JSONObject().put("schema_version", 1).put("next_word_id", 1).put("pool_capacity", POOL_SIZE)
+            .put("words", JSONArray()).put("batches", JSONArray()).put("candidates", JSONArray(roster))
+            .also { refill(it); save(it) }
+    }
+
+    private val revision = MutableStateFlow(0L)
+    val changes = revision.asStateFlow()
+    @Synchronized fun snapshot() = JSONObject(state.toString())
+
+    fun audioFile(attemptId: String): File {
+        require(runCatching { UUID.fromString(attemptId).toString() == attemptId }.getOrDefault(false))
+        return File(dir, attemptId + ".wav")
+    }
+
+    private fun save(next: JSONObject) {
+        val stream = stateFile.startWrite()
+        try {
+            stream.write(next.toString().toByteArray(Charsets.UTF_8))
+            stateFile.finishWrite(stream)
+        } catch (e: Exception) {
+            stateFile.failWrite(stream)
+            throw e
+        }
+    }
+
+    @Synchronized private fun change(block: (JSONObject) -> Unit) {
+        val next = JSONObject(state.toString())
+        block(next)
+        save(next)
+        state = next
+        revision.value++
+    }
+
+    @Synchronized fun addAttempt(id: Int, transcript: String, referencePlayed: Boolean, wav: ByteArray, retest: Boolean) {
+        require(validPronunciationWav(wav)) { "没有有效录音" }
+        val word = state.words().firstOrNull { it.wordId() == id } ?: error("词条不存在")
+        require((word.outcome() == "green") == retest) { "此词状态已变化，请重新选择" }
+        val attemptId = UUID.randomUUID().toString()
+        val audio = AtomicFile(audioFile(attemptId))
+        val stream = audio.startWrite()
+        try {
+            stream.write(wav)
+            audio.finishWrite(stream)
+        } catch (e: Exception) {
+            audio.failWrite(stream)
+            throw e
+        }
+        try {
+            change { root ->
+                root.words().first { it.wordId() == id }.getJSONArray("attempts")
+                    .put(JSONObject().put("attempt_id", attemptId)
+                        .put("transcript", transcript.trim().take(500))
+                        .put("reference_played", referencePlayed)
+                        .put("retest", retest)
+                        .put("audio_sha256", wav.sha256())
+                        .put("created_at", Instant.now().toString()))
+            }
+        } catch (e: Exception) {
+            audio.delete()
+            throw e
+        }
+    }
+
+    @Synchronized fun setWithheld(id: String, value: Boolean) = change { root ->
+        val attempt = root.allAttempts().first { (_, a) -> a.getString("attempt_id") == id }.second
+        require(attempt.optString("batch_id").isEmpty()) { "已入上传批次，不能更改纳入状态" }
+        attempt.put("withheld", value)
+    }
+
+    private fun hasLocalAudio(attempt: JSONObject): Boolean = runCatching {
+        readAudio(attempt).isNotEmpty()
+    }.getOrDefault(false)
+
+    /** Freeze at most 80 eligible attempts for each new immutable manifest, not the entire history. */
+    @Synchronized fun prepareBatches(consented: Set<String>): List<String> {
+        val unassigned = state.allAttempts().map { it.second }.filter {
+            it.optString("batch_id").isBlank() && !it.withheld() && it.getString("attempt_id") in consented
+        }.filter { hasLocalAudio(it) }.chunked(MAX_BATCH_SIZE)
+        if (unassigned.isNotEmpty()) change { root ->
+            val byId = root.allAttempts().associate { (_, a) -> a.getString("attempt_id") to a }
+            for (group in unassigned) {
+                val id = UUID.randomUUID().toString()
+                group.forEach { byId.getValue(it.getString("attempt_id")).put("batch_id", id) }
+                root.getJSONArray("batches").put(JSONObject().put("batch_id", id)
+                    .put("chunk_size", CHUNK_SIZE).put("uploaded", false))
+            }
+        }
+        return state.batches().filter { !it.optBoolean("uploaded") }.map { it.getString("batch_id") }
+    }
+
+    fun readAudio(attempt: JSONObject): ByteArray {
+        val id = attempt.getString("attempt_id")
+        val file = audioFile(id)
+        check(file.isFile && file.length() in 45L..MAX_AUDIO_BYTES.toLong()) { "本地录音缺失或无效 " + id.take(8) }
+        val bytes = file.inputStream().use { it.readBounded(MAX_AUDIO_BYTES) }
+        check(validPronunciationWav(bytes)) { "录音格式错误 " + id.take(8) }
+        val digest = attempt.optString("audio_sha256")
+        check(digest.isBlank() || digest == bytes.sha256()) { "本地录音校验失败 " + id.take(8) }
+        return bytes
+    }
+
+    @Synchronized fun markUploaded(id: String) = change { root ->
+        root.batches().first { it.getString("batch_id") == id }.put("uploaded", true)
+    }
+
+    @Synchronized fun importResult(batchId: String, incoming: JSONObject, fallbackWords: List<String>, trustedHashes: Map<String, String>): Int {
+        require(incoming.getInt("schema_version") == 1 && incoming.getString("batch_id") == batchId) { "分析批次或版本不匹配" }
+        val rows = incoming.getJSONArray("items").rows()
+        require(rows.size <= 5000) { "分析条数过多" }
+        var added = 0
+        change { root ->
+            val batch = root.batches().first { it.getString("batch_id") == batchId && it.optBoolean("uploaded") }
+            val known = root.allAttempts().filter { (_, a) -> a.optString("batch_id") == batchId }
+                .associateBy { (_, a) -> a.getString("attempt_id") }
+            val seen = HashSet<String>()
+            var trusted = 0
+            for (item in rows) {
+                val id = item.getString("attempt_id")
+                require(seen.add(id)) { "分析包含重复的尝试 ID" }
+                val (word, attempt) = known[id] ?: error("分析包含未知的尝试 ID")
+                require(word.wordId() == item.getInt("word_id") && word.wordText() == item.getString("word")) { "分析词条不匹配" }
+                val status = item.getString("status")
+                require(status in setOf("green", "yellow", "red", "uncertain")) { "未知分析状态" }
+                val evidence = item.optString("evidence").trim().take(1200)
+                val verified = hasPronunciationEvidence(id, item, trustedHashes)
+                if (verified) trusted++
+                val provisional = !verified
+                val effectiveStatus = when {
+                    provisional -> "uncertain"
+                    status == "green" && attempt.optBoolean("reference_played") -> "assisted"
+                    else -> status
+                }
+                val old = attempt.optJSONObject("result")
+                val mayReplace = old == null || (old.optBoolean("provisional") && !provisional)
+                if (mayReplace) {
+                    val note = if (provisional && status != "uncertain") "缺少可核对的原音摘要或听辨依据，暂不判定。" else item.optString("note").take(2400)
+                    val tags = if (verified) item.optJSONArray("error_tags")?.let { values ->
+                        (0 until minOf(16, values.length())).mapNotNull { index ->
+                            (values.opt(index) as? String)?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+                        }
+                    }.orEmpty() else emptyList()
+                    attempt.put("result", JSONObject().put("status", effectiveStatus)
+                        .put("note", note).put("evidence", if (verified) evidence else "")
+                        .put("received_at", Instant.now().toString())
+                        .put("provisional", provisional).put("error_tags", JSONArray(tags)))
+                    added++
+                }
+            }
+            if (trusted > 0) {
+                batch.put("summary", incoming.optString("summary").take(12000))
+                batch.put("reinforcement", incoming.optString("reinforcement").take(12000))
+            }
+            val knownWords = root.words().mapTo(HashSet()) { it.wordText().lowercase(Locale.ROOT) }
+            val existing = root.getJSONArray("candidates").strings()
+            val incomingWords = if (trusted > 0) incoming.optJSONArray("candidates")?.let { list ->
+                require(list.length() <= 2000) { "候选词过多" }
+                list.strings()
+            }.orEmpty() else emptyList()
+            val prioritized = (incomingWords + existing).map { it.trim() }
+                .filter { isPronunciationCandidate(it) && knownWords.add(it.lowercase(Locale.ROOT)) }.toMutableList()
+            val shortage = (POOL_SIZE - root.activeWords().size - prioritized.size).coerceAtLeast(0)
+            fallbackWords.asSequence().filter(::isPronunciationCandidate)
+                .filter { knownWords.add(it.lowercase(Locale.ROOT)) }.take(shortage).forEach { prioritized.add(it) }
+            root.put("candidates", JSONArray(prioritized))
+            refill(root)
+        }
+        return added
+    }
+
+    @Synchronized fun refillFromRankedRoster(fallbackWords: List<String>): Int {
+        val before = state.activeWords().size
+        if (before >= POOL_SIZE || fallbackWords.isEmpty()) return 0
+        change { root ->
+            val known = root.words().mapTo(HashSet()) { it.wordText().lowercase(Locale.ROOT) }
+            val candidates = root.getJSONArray("candidates")
+            known.addAll(candidates.strings().map { it.lowercase(Locale.ROOT) })
+            val shortage = (POOL_SIZE - before - candidates.length()).coerceAtLeast(0)
+            fallbackWords.asSequence().filter(::isPronunciationCandidate)
+                .filter { known.add(it.lowercase(Locale.ROOT)) }.take(shortage).forEach { candidates.put(it) }
+            refill(root)
+        }
+        return state.activeWords().size - before
+    }
+
+    private fun refill(root: JSONObject) {
+        val words = root.getJSONArray("words")
+        var capacity = POOL_SIZE - root.activeWords().size
+        val candidates = root.getJSONArray("candidates").strings().toMutableList()
+        while (capacity > 0 && candidates.isNotEmpty()) {
+            val word = candidates.removeAt(0)
+            val id = root.getInt("next_word_id")
+            root.put("next_word_id", id + 1)
+            words.put(JSONObject().put("word_id", id).put("word", word).put("attempts", JSONArray()))
+            capacity--
+        }
+        root.put("candidates", JSONArray(candidates))
+    }
+}
+
+/** Small immutable batches; explicit retries verify written data before publishing a manifest. */
+internal class PronunciationCloud internal constructor(
+    private val readToken: () -> String?,
+    private val openConnection: (URL) -> HttpURLConnection,
+) {
+    constructor(context: Context) : this(ListeningVault(context)::read, { url -> url.openConnection() as HttpURLConnection })
+    private val base = "https://api.github.com/repos/z2846852/english"
+    private fun token(): String = readToken() ?: error("请先配置 English GitHub PAT")
+    private class HttpFailure(val status: Int) : java.io.IOException("GitHub HTTP " + status)
+
+    private fun request(method: String, suffix: String, token: String, body: JSONObject? = null,
+                        raw: Boolean = false, maxBytes: Int = MAX_JSON_BYTES): ByteArray? {
+        val connection = openConnection(java.net.URI(base + suffix).toURL())
+        try {
+            connection.instanceFollowRedirects = false
+            connection.requestMethod = method
+            connection.connectTimeout = 10000
+            connection.readTimeout = 25000
+            connection.setRequestProperty("Authorization", "Bearer " + token)
+            connection.setRequestProperty("Accept", if (raw) "application/vnd.github.raw+json" else "application/vnd.github+json")
+            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            body?.let {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                val bytes = it.toString().toByteArray(Charsets.UTF_8)
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { out -> out.write(bytes) }
+            }
+            val code = connection.responseCode
+            if (code == 404 && method == "GET") return null
+            if (code !in 200..299) throw HttpFailure(code)
+            return connection.inputStream.use { it.readBounded(maxBytes) }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun verify(token: String) {
+        val raw = request("GET", "", token) ?: error("无法访问 English 仓库")
+        val repo = JSONObject(raw.toString(Charsets.UTF_8))
+        check(repo.getString("full_name").equals("z2846852/english", true) && repo.optBoolean("private")) {
+            "只允许向私有 English 仓库传输录音"
+        }
+    }
+
+    private fun metadata(token: String, path: String): JSONObject? =
+        request("GET", "/contents/" + path + "?ref=main", token)?.let { JSONObject(it.toString(Charsets.UTF_8)) }
+
+    private fun remoteFile(token: String, path: String, limit: Int): ByteArray? =
+        request("GET", "/contents/" + path + "?ref=main", token, raw = true, maxBytes = limit)
+
+    private fun createOnce(token: String, path: String, bytes: ByteArray) {
+        val body = JSONObject().put("branch", "main").put("message", "Replay pronunciation submission")
+            .put("content", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        val expected = bytes.gitBlobSha()
+        try {
+            val response = request("PUT", "/contents/" + path, token, body)
+                ?: error("写入未返回结果")
+            val saved = JSONObject(response.toString(Charsets.UTF_8)).getJSONObject("content")
+            check(saved.getString("sha") == expected && saved.getLong("size") == bytes.size.toLong()) { "服务器写入校验失败" }
+        } catch (e: java.io.IOException) {
+            // A timeout/409 can mean the write was committed. Reconcile, never pass a SHA to overwrite.
+            if (e is HttpFailure && e.status in setOf(401, 403, 429)) throw e
+            val saved = runCatching { metadata(token, path) }.getOrNull()
+            if (saved?.optString("sha") != expected || saved.optLong("size") != bytes.size.toLong()) throw e
+        }
+    }
+
+    private fun makeZip(audio: Map<String, ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            for ((name, bytes) in audio) {
+                // Fixed ZIP local timestamp, independent of wall clock or device time-zone.
+                zip.putNextEntry(ZipEntry(name).apply { time = java.util.GregorianCalendar(2000, 0, 1, 0, 0, 0).timeInMillis })
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun verifyZipDirectory(bytes: ByteArray, expected: Set<String>) {
+        // ZIP readers such as ZipFile require a consistent central directory, even if
+        // ZipInputStream can still recover entries from a truncated archive.
+        val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        fun u16(offset: Int) = header.getShort(offset).toInt() and 0xffff
+        val last = bytes.size - 22
+        val end = (last downTo maxOf(0, last - 65535)).firstOrNull { offset ->
+            header.getInt(offset) == 0x06054b50 && offset + 22 + u16(offset + 20) == bytes.size
+        } ?: error("远端 ZIP 缺少完整的目录尾")
+        check(u16(end + 4) == 0 && u16(end + 6) == 0 && u16(end + 8) == expected.size &&
+            u16(end + 10) == expected.size) { "远端 ZIP 目录项数不匹配" }
+        val directorySize = header.getInt(end + 12)
+        val directoryStart = header.getInt(end + 16)
+        check(directoryStart >= 0 && directorySize >= 0 &&
+            directoryStart.toLong() + directorySize.toLong() == end.toLong()) { "远端 ZIP 目录边界不正确" }
+        val names = HashSet<String>()
+        var i = directoryStart
+        repeat(expected.size) {
+            check(i <= end - 46 && header.getInt(i) == 0x02014b50) { "远端 ZIP 目录项损坏" }
+            val nameLength = u16(i + 28)
+            val next = i + 46 + nameLength + u16(i + 30) + u16(i + 32)
+            val local = header.getInt(i + 42)
+            check(next <= end && local in 0..(directoryStart - 30) &&
+                header.getInt(local) == 0x04034b50 && u16(local + 26) == nameLength &&
+                local + 30 + nameLength <= directoryStart) { "远端 ZIP 目录项边界不一致" }
+            val name = String(bytes, i + 46, nameLength, StandardCharsets.US_ASCII)
+            check(name in expected && names.add(name) && name == String(bytes, local + 30, nameLength, StandardCharsets.US_ASCII)) {
+                "远端 ZIP 目录项与录音不一致"
+            }
+            i = next
+        }
+        check(i == end && names == expected) { "远端 ZIP 目录不完整" }
+    }
+
+    private fun verifyZip(bytes: ByteArray, audio: Map<String, ByteArray>): String {
+        verifyZipDirectory(bytes, audio.keys)
+        val seen = HashSet<String>()
+        ZipInputStream(bytes.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val expected = audio[entry.name]
+                check(!entry.isDirectory && seen.add(entry.name) && expected != null) { "远端录音分包条目不匹配" }
+                check(zip.readBounded(MAX_AUDIO_BYTES).contentEquals(expected)) { "远端 WAV 与本地不同" }
+                zip.closeEntry()
+            }
+        }
+        check(seen == audio.keys) { "远端录音分包缺少条目" }
+        return bytes.sha256()
+    }
+
+    private fun verifyManifest(remote: ByteArray, local: JSONObject, legacy: Boolean) {
+        val stored = JSONObject(remote.toString(Charsets.UTF_8))
+        val keys = listOf("schema_version", "batch_id")
+        check(keys.all { stored.get(it) == local.get(it) }) { "远端清单标识不同" }
+        val actual = stored.getJSONArray("attempts").rows()
+        val expected = local.getJSONArray("attempts").rows()
+        check(actual.size == expected.size) { "远端清单条数不同" }
+        for ((a, b) in actual.zip(expected)) {
+            val names = listOf("attempt_id", "word_id", "word", "transcript", "reference_played", "created_at", "chunk", "audio")
+            val checked = if (legacy && !a.has("audio_sha256")) names else names + listOf("audio_sha256", "chunk_sha256", "retest")
+            check(checked.all { a.get(it) == b.get(it) }) { "远端清单与本地不符" }
+        }
+    }
+
+    suspend fun upload(store: PronunciationStore, consented: Set<String>, progress: suspend (String) -> Unit): String =
+        pronunciationExchange.withLock {
+            withContext(Dispatchers.IO) {
+                val token = token()
+                verify(token)
+                currentCoroutineContext().ensureActive()
+                val pendingBatchIds = store.prepareBatches(consented)
+                val snapshot = store.snapshot()
+                val attempts = snapshot.allAttempts()
+                val batchIds = pendingBatchIds.filter { id ->
+                    attempts.filter { (_, a) -> a.optString("batch_id") == id }
+                        .all { (_, a) -> a.getString("attempt_id") in consented }
+                }
+                val failed = ArrayList<String>()
+                val missing = attempts.count { (_, a) ->
+                    a.getString("attempt_id") in consented && a.optString("batch_id").isBlank()
+                }
+                var done = 0
+                for (id in batchIds) {
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        val count = uploadBatch(store, token, snapshot, id, progress)
+                        currentCoroutineContext().ensureActive()
+                        store.markUploaded(id)
+                        done += count
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failed.add(id.take(8) + "：" + (e.message ?: "未知错误"))
+                        if (e is HttpFailure && e.status in setOf(401, 403, 429)) break
+                    }
+                }
+                buildString {
+                    append("已验证上传 ").append(done).append(" 条")
+                    if (missing > 0) append(" · ").append(missing).append(" 条本地文件缺失或无效，未上传")
+                    if (failed.isNotEmpty()) append("\n未完成，录音保留：").append(failed.take(3).joinToString("；"))
+                    if (done > 0) append("\n请让 Dot 分析，再点「同步分析」。")
+                }
+            }
+        }
+
+    private suspend fun uploadBatch(store: PronunciationStore, token: String, snapshot: JSONObject, id: String,
+                                    progress: suspend (String) -> Unit): Int {
+        val chunkSize = snapshot.batches().first { it.getString("batch_id") == id }.optInt("chunk_size", LEGACY_CHUNK_SIZE)
+        check(chunkSize in listOf(CHUNK_SIZE, LEGACY_CHUNK_SIZE)) { "分包格式未知" }
+        val pairs = snapshot.allAttempts().filter { (_, a) -> a.optString("batch_id") == id }
+        check(pairs.isNotEmpty()) { "空批次" }
+        val path = REMOTE_ROOT + "/submissions/" + id
+        val entries = JSONArray()
+        val groups = pairs.chunked(chunkSize)
+        for ((index, group) in groups.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val local = group.associate { (_, a) -> a.getString("attempt_id") + ".wav" to store.readAudio(a) }
+            val name = "chunk-%03d.zip".format(Locale.ROOT, index + 1)
+            val remotePath = path + "/" + name
+            val localZip = makeZip(local)
+            val prev = metadata(token, remotePath)
+            val digest = if (prev == null) {
+                currentCoroutineContext().ensureActive()
+                createOnce(token, remotePath, localZip)
+                localZip.sha256()
+            } else if (prev.optString("sha") == localZip.gitBlobSha() && prev.optLong("size") == localZip.size.toLong()) {
+                localZip.sha256()
+            } else {
+                // Legacy ZIP names and timestamps already on GitHub cannot be overwritten.
+                val remote = remoteFile(token, remotePath, MAX_ZIP_BYTES) ?: error("远端分包不可读")
+                verifyZip(remote, local)
+            }
+            for ((word, attempt) in group) {
+                val attemptId = attempt.getString("attempt_id")
+                val audioName = attemptId + ".wav"
+                entries.put(JSONObject().put("attempt_id", attemptId)
+                    .put("word_id", word.wordId()).put("word", word.wordText())
+                    .put("transcript", attempt.optString("transcript"))
+                    .put("reference_played", attempt.optBoolean("reference_played"))
+                    .put("retest", attempt.optBoolean("retest")).put("created_at", attempt.getString("created_at"))
+                    .put("chunk", name).put("audio", audioName)
+                    .put("audio_sha256", local.getValue(audioName).sha256()).put("chunk_sha256", digest))
+            }
+            progress("正在上传 " + id.take(8) + " · " + (index + 1) + "/" + groups.size + " 包")
+        }
+        currentCoroutineContext().ensureActive()
+        val data = JSONObject().put("schema_version", 1).put("batch_id", id).put("attempts", entries)
+        val manifestPath = path + "/manifest.json"
+        val prevManifest = remoteFile(token, manifestPath, MAX_JSON_BYTES)
+        currentCoroutineContext().ensureActive()
+        if (prevManifest == null) createOnce(token, manifestPath, data.toString().toByteArray(Charsets.UTF_8))
+        else verifyManifest(prevManifest, data, chunkSize == LEGACY_CHUNK_SIZE)
+        return pairs.size
+    }
+
+    private fun readJson(token: String, path: String): JSONObject? =
+        remoteFile(token, path, MAX_JSON_BYTES)?.let { JSONObject(it.toString(Charsets.UTF_8)) }
+
+    suspend fun pull(store: PronunciationStore): String = pronunciationExchange.withLock {
+        withContext(Dispatchers.IO) {
+            val token = token()
+            verify(token)
+            val state = store.snapshot()
+            val uploaded = state.batches().filter { it.optBoolean("uploaded") }
+            val attempts = state.allAttempts().map { it.second }
+            val pending = attempts.filter {
+                val result = it.optJSONObject("result")
+                result == null || result.optBoolean("provisional")
+            }.mapTo(HashSet()) { it.optString("batch_id") }
+            val batchIds = uploaded.map { it.getString("batch_id") }
+                .filter { it in pending || it == uploaded.lastOrNull()?.optString("batch_id") }
+            var imported = 0
+            var found = 0
+            var fallback: List<String>? = null
+            fun loadRoster(): List<String> = runCatching {
+                val roster = readJson(token, "content/vocabulary/ngsl-derived-top3000-v1.json") ?: return@runCatching emptyList()
+                roster.getJSONArray("words").rows().sortedBy { it.getInt("rank") }.map { it.getString("word") }
+            }.getOrDefault(emptyList())
+            val failed = ArrayList<String>()
+            for (id in batchIds) {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val incoming = readJson(token, REMOTE_ROOT + "/results/" + id + ".json") ?: continue
+                    if (fallback == null) fallback = loadRoster()
+                    val hashes = attempts.filter { it.optString("batch_id") == id }.mapNotNull { a ->
+                        // Verify against the local WAV, not a hash echoed by an analysis file.
+                        runCatching { a.getString("attempt_id") to store.readAudio(a).sha256() }.getOrNull()
+                    }.toMap()
+                    currentCoroutineContext().ensureActive()
+                    imported += store.importResult(id, incoming, fallback.orEmpty(), hashes)
+                    found++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failed.add(id.take(8) + "：" + (e.message ?: "未知错误"))
+                    if (e is HttpFailure && e.status in setOf(401, 403, 429)) break
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            val replenished = if (store.snapshot().activeWords().size < POOL_SIZE) {
+                val roster = fallback ?: loadRoster()
+                currentCoroutineContext().ensureActive()
+                store.refillFromRankedRoster(roster)
+            } else 0
+            val headline = if (found == 0) "暂未同步到可读分析" else "已同步 · " + imported + " 条新分析"
+            headline + (if (replenished > 0) "\n另外已补位 " + replenished + " 词" else "") +
+                if (failed.isEmpty()) "" else "\n跳过失败批次：" + failed.take(3).joinToString("；")
+        }
+    }
+}
