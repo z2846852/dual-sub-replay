@@ -70,6 +70,7 @@ internal fun EnglishHomeScreen(
     var rows by remember { mutableStateOf<List<OverviewDay>>(emptyList()) }
     var current by remember { mutableStateOf(false) }
     var assessmentOpen by remember { mutableStateOf(false) }
+    var pronunciationOpen by remember { mutableStateOf(false) }
     LaunchedEffect(cache, store) {
         if (rows.isEmpty()) rows = withContext(Dispatchers.IO) { cache.read() }
         if (store != null) store.state.collectLatest {
@@ -113,6 +114,11 @@ internal fun EnglishHomeScreen(
             item {
                 Button(onClick = onCoreLesson, modifier = Modifier.fillMaxWidth().testTag("home_core360_lesson")) {
                     Text("360 高频词 · 开始 / 继续训练")
+                }
+            }
+            item {
+                Button(onClick = { pronunciationOpen = true }, modifier = Modifier.fillMaxWidth().testTag("pronunciation_pool_open")) {
+                    Text("发音消消乐 · 360 词")
                 }
             }
             item {
@@ -167,6 +173,7 @@ internal fun EnglishHomeScreen(
             }
         }
     }
+    if (pronunciationOpen) PronunciationPoolDialog(onClose = { pronunciationOpen = false })
     if (assessmentOpen) {
         CefrAssessmentScreen(onClose = { assessmentOpen = false },
             onSaveRaw = { prompt, text ->
