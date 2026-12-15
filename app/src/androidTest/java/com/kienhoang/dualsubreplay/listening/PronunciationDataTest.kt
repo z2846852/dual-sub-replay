@@ -267,4 +267,80 @@ class PronunciationDataTest {
         assertFalse(store.snapshot().batches().first().optBoolean("uploaded"))
         assertTrue(store.snapshot().batches().last().optBoolean("uploaded"))
     }
+    @Test fun indexedWithdrawalRechecksOldCompletedBatchWithoutTouchingWaveOrIds() = kotlinx.coroutines.runBlocking {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val firstBatch = uploadSynthetic(store)
+        val word = store.snapshot().words().first()
+        val attempt = word.attempts().single()
+        val id = attempt.getString("attempt_id")
+        val hashes = mapOf(id to hash(syntheticWav()))
+        val original = result(firstBatch, item(word, attempt, "green"), candidates = listOf("drive"))
+            .put("summary", "old analysis").put("reinforcement", "old guidance")
+        store.importResult(firstBatch, original, emptyList(), hashes)
+        assertEquals(363, store.snapshot().words().size)
+        assertEquals("green", store.snapshot().words().first().outcome())
+        store.addAttempt(2, "", false, syntheticWav(), false)
+        val later = uploadSynthetic(store)
+        assertNotEquals(firstBatch, later)
+        val idsBefore = store.snapshot().words().map { it.wordId() }
+        val git = FakeGitHub()
+        val cloud = PronunciationCloud({ "test-token" }, git::open)
+        val root = "/contents/data/pronunciation/"
+        val withdrawalItem = item(word, attempt, "uncertain").put("audio_reviewed", false).put("evidence", "")
+        val withdrawal = result(firstBatch, withdrawalItem).put("review_withdrawn", true)
+            .put("withdrawal_reason", "synthetic withdrawal, original not heard")
+        git.written[root + "results/" + firstBatch + ".json"] = withdrawal.toString().toByteArray()
+        val indexPath = root + "review-withdrawals.json"
+        git.written[indexPath] = JSONObject().put("schema_version", 1)
+            .put("batches", JSONArray(listOf(firstBatch, UUID.randomUUID().toString()))).toString().toByteArray()
+        assertTrue(cloud.pull(store).contains("已撤回 1 条"))
+        val after = store.snapshot()
+        assertEquals(idsBefore, after.words().map { it.wordId() })
+        assertEquals(363, after.activeWords().size)
+        assertEquals("uncertain", after.words().first().outcome())
+        val changed = after.words().first().attempts().single().getJSONObject("result")
+        assertTrue(changed.getBoolean("provisional"))
+        assertTrue(changed.getBoolean("withdrawn"))
+        assertEquals("", changed.getString("evidence"))
+        assertEquals(0, changed.getJSONArray("error_tags").length())
+        assertEquals("synthetic withdrawal, original not heard", after.batches().first().getString("summary"))
+        assertFalse(after.batches().first().has("reinforcement"))
+        assertEquals("pending", after.displayStatus(after.words()[1]))
+        assertArrayEquals(syntheticWav(), store.audioFile(id).readBytes())
+        assertFalse(cloud.pull(store).contains("已撤回"))
+        assertEquals(after.toString(), store.snapshot().toString())
+
+        git.written[root + "results/" + firstBatch + ".json"] = original.toString().toByteArray()
+        assertTrue(cloud.pull(store).contains("1 条新分析"))
+        assertEquals("green", store.snapshot().words().first().outcome())
+        assertEquals(362, store.snapshot().activeWords().size)
+        // Replaying the same old correction cannot revoke a new verified result.
+        assertEquals(0, store.importResult(firstBatch, withdrawal, emptyList(), hashes))
+        assertEquals("green", store.snapshot().words().first().outcome())
+    }
+
+    @Test fun withdrawalRejectsAnyBadDigestThenCanStripKnownScoreWithoutLocalWav() {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        store.addAttempt(2, "", false, syntheticWav(), false)
+        val batch = uploadSynthetic(store)
+        val w = store.snapshot().words().take(2)
+        val a = w.map { it.attempts().single() }
+        val hashes = a.associate { it.getString("attempt_id") to hash(syntheticWav()) }
+        store.importResult(batch, result(batch, item(w[0], a[0], "green"), item(w[1], a[1], "red")),
+            listOf("drive"), hashes)
+        val one = item(w[0], a[0], "uncertain").put("audio_reviewed", false).put("evidence", "")
+        val two = item(w[1], a[1], "uncertain").put("audio_reviewed", false).put("evidence", "")
+        val bad = JSONObject(two.toString()).put("audio_sha256", "0".repeat(64))
+        val before = store.snapshot().toString()
+        assertTrue(runCatching { store.importResult(batch, result(batch, one, bad).put("review_withdrawn", true),
+            emptyList(), hashes) }.isFailure)
+        assertEquals(before, store.snapshot().toString())
+        store.audioFile(a[0].getString("attempt_id")).delete()
+        assertEquals(2, store.importResult(batch, result(batch, one, two).put("review_withdrawn", true),
+            emptyList(), emptyMap()))
+        assertEquals(listOf("uncertain", "uncertain"), store.snapshot().words().take(2).map { it.outcome() })
+    }
+
 }

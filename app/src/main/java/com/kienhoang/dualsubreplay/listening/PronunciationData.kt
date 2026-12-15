@@ -98,6 +98,9 @@ internal class PronunciationVoiceGate(private val rate: Int = SAMPLE_RATE) {
 
 internal fun JSONObject.withheld() = optBoolean("withheld")
 private const val REMOTE_ROOT = "data/pronunciation"
+private const val WITHDRAWALS_PATH = REMOTE_ROOT + "/review-withdrawals.json"
+private const val DEFAULT_WITHDRAWAL_REASON = "此前分析已撤回，必须重新听辨原始录音。"
+private val pronunciationDigest = Regex("[a-f0-9]{64}")
 internal fun JSONArray.rows(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 internal fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }
 internal fun JSONObject.words() = getJSONArray("words").rows()
@@ -270,6 +273,10 @@ internal class PronunciationStore private constructor(private val dir: File, ros
         require(incoming.getInt("schema_version") == 1 && incoming.getString("batch_id") == batchId) { "分析批次或版本不匹配" }
         val rows = incoming.getJSONArray("items").rows()
         require(rows.size <= 5000) { "分析条数过多" }
+        if (incoming.opt("review_withdrawn") == true) {
+            return withdrawReview(batchId, rows, incoming.optString("withdrawal_id"),
+                incoming.optString("withdrawal_reason"), trustedHashes)
+        }
         var added = 0
         change { root ->
             val batch = root.batches().first { it.getString("batch_id") == batchId && it.optBoolean("uploaded") }
@@ -309,7 +316,9 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                     added++
                 }
             }
-            if (trusted > 0) {
+            val withdrawalStillInEffect = known.values.any { (_, a) -> a.optJSONObject("result")?.optBoolean("withdrawn") == true }
+            if (trusted > 0 && !withdrawalStillInEffect) {
+                batch.remove("review_withdrawn")
                 batch.put("summary", incoming.optString("summary").take(12000))
                 batch.put("reinforcement", incoming.optString("reinforcement").take(12000))
             }
@@ -328,6 +337,51 @@ internal class PronunciationStore private constructor(private val dir: File, ros
             refill(root)
         }
         return added
+    }
+
+    // Unlike a new score, withdrawing bad evidence doesn't require a playable local file:
+    // a digest persisted when the original WAV was saved still binds the exact attempt.
+    private fun withdrawReview(
+        batchId: String, rows: List<JSONObject>, withdrawalId: String, reason: String, trustedHashes: Map<String, String>,
+    ): Int {
+        require(withdrawalId.isBlank() || runCatching { UUID.fromString(withdrawalId).toString() == withdrawalId }.getOrDefault(false)) {
+            "撤回标识无效"
+        }
+        val receipt = withdrawalId.ifBlank { "initial" }
+        require(rows.isNotEmpty()) { "撤回条目为空" }
+        val note = reason.trim().take(1200).ifBlank { DEFAULT_WITHDRAWAL_REASON }
+        val known = state.allAttempts().filter { (_, a) -> a.optString("batch_id") == batchId }
+            .associateBy { (_, a) -> a.getString("attempt_id") }
+        require(state.batches().any { it.getString("batch_id") == batchId && it.optBoolean("uploaded") }) { "撤回批次未上传" }
+        val selected = HashSet<String>()
+        for (item in rows) {
+            val id = item.getString("attempt_id")
+            require(selected.add(id)) { "撤回包含重复尝试 ID" }
+            val (word, attempt) = known[id] ?: error("撤回包含未知的尝试 ID")
+            require(word.wordId() == item.getInt("word_id") && word.wordText() == item.getString("word")) { "撤回词条不匹配" }
+            val original = attempt.optString("audio_sha256").takeIf { pronunciationDigest.matches(it) } ?: trustedHashes[id]
+            require(original != null && original == item.opt("audio_sha256") &&
+                item.opt("status") == "uncertain" && item.opt("audio_reviewed") == false &&
+                item.optString("evidence").isBlank()) { "撤回原音摘要或标志不匹配" }
+        }
+        val changed = selected.filterTo(HashSet()) {
+            receipt !in known.getValue(it).second.optJSONArray("review_withdrawals")?.strings().orEmpty()
+        }
+        if (changed.isEmpty()) return 0
+        change { root ->
+            for ((_, attempt) in root.allAttempts().filter { it.second.getString("attempt_id") in changed }) {
+                val previous = attempt.optJSONArray("review_withdrawals") ?: JSONArray()
+                previous.put(receipt)
+                attempt.put("review_withdrawals", previous)
+                attempt.put("result", JSONObject().put("status", "uncertain")
+                    .put("note", note).put("evidence", "").put("error_tags", JSONArray())
+                    .put("provisional", true).put("withdrawn", true).put("received_at", Instant.now().toString()))
+            }
+            val entry = root.batches().first { it.getString("batch_id") == batchId }
+            entry.put("review_withdrawn", true).put("summary", note)
+            entry.remove("reinforcement")
+        }
+        return changed.size
     }
 
     @Synchronized fun refillFromRankedRoster(fallbackWords: List<String>): Int {
@@ -375,6 +429,7 @@ internal class PronunciationCloud internal constructor(
         val connection = openConnection(java.net.URI(base + suffix).toURL())
         try {
             connection.instanceFollowRedirects = false
+            connection.useCaches = false
             connection.requestMethod = method
             connection.connectTimeout = 10000
             connection.readTimeout = 25000
@@ -610,27 +665,47 @@ internal class PronunciationCloud internal constructor(
                 val result = it.optJSONObject("result")
                 result == null || result.optBoolean("provisional")
             }.mapTo(HashSet()) { it.optString("batch_id") }
-            val batchIds = uploaded.map { it.getString("batch_id") }
-                .filter { it in pending || it == uploaded.lastOrNull()?.optString("batch_id") }
+            val uploadedIds = uploaded.map { it.getString("batch_id") }
+            val failed = ArrayList<String>()
+            val reviewWithdrawals = try {
+                val index = readJson(token, WITHDRAWALS_PATH)
+                if (index == null) emptySet() else {
+                    require(index.getInt("schema_version") == 1) { "撤回索引版本未知" }
+                    val entries = index.getJSONArray("batches")
+                    require(entries.length() <= 5000) { "撤回索引过大" }
+                    entries.strings().toSet().intersect(uploadedIds.toSet())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed.add("撤回索引：" + (e.message ?: "读取失败"))
+                emptySet()
+            }
+            // Check a private withdrawal index even for older batches that locally appear complete.
+            val batchIds = (uploadedIds.filter { it in reviewWithdrawals } + uploadedIds.filter {
+                it in pending || it == uploadedIds.lastOrNull()
+            }).distinct()
             var imported = 0
+            var withdrawn = 0
             var found = 0
             var fallback: List<String>? = null
             fun loadRoster(): List<String> = runCatching {
                 val roster = readJson(token, "content/vocabulary/ngsl-derived-top3000-v1.json") ?: return@runCatching emptyList()
                 roster.getJSONArray("words").rows().sortedBy { it.getInt("rank") }.map { it.getString("word") }
             }.getOrDefault(emptyList())
-            val failed = ArrayList<String>()
             for (id in batchIds) {
                 currentCoroutineContext().ensureActive()
                 try {
                     val incoming = readJson(token, REMOTE_ROOT + "/results/" + id + ".json") ?: continue
-                    if (fallback == null) fallback = loadRoster()
+                    val isWithdrawal = incoming.opt("review_withdrawn") == true
+                    if (!isWithdrawal && fallback == null) fallback = loadRoster()
                     val hashes = attempts.filter { it.optString("batch_id") == id }.mapNotNull { a ->
                         // Verify against the local WAV, not a hash echoed by an analysis file.
                         runCatching { a.getString("attempt_id") to store.readAudio(a).sha256() }.getOrNull()
                     }.toMap()
                     currentCoroutineContext().ensureActive()
-                    imported += store.importResult(id, incoming, fallback.orEmpty(), hashes)
+                    val changed = store.importResult(id, incoming, fallback.orEmpty(), hashes)
+                    if (isWithdrawal) withdrawn += changed else imported += changed
                     found++
                 } catch (e: CancellationException) {
                     throw e
@@ -646,7 +721,8 @@ internal class PronunciationCloud internal constructor(
                 store.refillFromRankedRoster(roster)
             } else 0
             val headline = if (found == 0) "暂未同步到可读分析" else "已同步 · " + imported + " 条新分析"
-            headline + (if (replenished > 0) "\n另外已补位 " + replenished + " 词" else "") +
+            headline + (if (withdrawn > 0) "\n已撤回 " + withdrawn + " 条原分析；录音与编号保留。" else "") +
+                (if (replenished > 0) "\n另外已补位 " + replenished + " 词" else "") +
                 if (failed.isEmpty()) "" else "\n跳过失败批次：" + failed.take(3).joinToString("；")
         }
     }

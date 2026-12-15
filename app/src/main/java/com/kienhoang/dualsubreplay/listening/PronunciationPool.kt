@@ -488,6 +488,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 } else {
                     val shortage = POOL_SIZE - active.size
                     if (shortage > 0 && tab == PronunciationTab.TRAIN) Text("候选词不足 " + shortage + " 个，可请 Dot 补词。")
+                    if (shortage < 0 && tab == PronunciationTab.TRAIN) Text("待复核词已回到练习池，暂多 " + (-shortage) + " 个；原编号与录音均保留。")
                     if (tab == PronunciationTab.TRAIN) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("点击编号切换", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
