@@ -343,4 +343,39 @@ class PronunciationDataTest {
         assertEquals(listOf("uncertain", "uncertain"), store.snapshot().words().take(2).map { it.outcome() })
     }
 
+    @Test fun verifiedHearingSupplementsAnOldGradeWithoutReplacingIt() = kotlinx.coroutines.runBlocking {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val batch = uploadSynthetic(store)
+        val word = store.snapshot().words().first()
+        val attempt = word.attempts().single()
+        val id = attempt.getString("attempt_id")
+        val hashes = mapOf(id to hash(syntheticWav()))
+        val old = result(batch, item(word, attempt, "green"), candidates = listOf("drive")).put("summary", "old summary")
+        store.importResult(batch, old, emptyList(), hashes)
+        val oldAnalysis = JSONObject(store.snapshot().words().first().latest()!!.getJSONObject("result").toString())
+        store.addAttempt(2, "", false, syntheticWav(), false)
+        val later = uploadSynthetic(store)
+        assertNotEquals(batch, later)
+
+        val heard = JSONObject().put("mode", "ipa_estimate").put("provenance", "dot_verified_wav_input")
+            .put("ipa", "dɹaɪvʌ").put("description", "synthetic")
+        val noProof = item(word, attempt, "red").put("audio_reviewed", false).put("heard", heard)
+        assertEquals(0, store.importResult(batch, result(batch, noProof), emptyList(), hashes))
+        assertFalse(store.snapshot().words().first().latest()!!.getJSONObject("result").has("heard"))
+
+        val good = item(word, attempt, "red").put("heard", heard)
+        val git = FakeGitHub()
+        val cloud = PronunciationCloud({ "test-token" }, git::open)
+        val resultPath = "/contents/data/pronunciation/results/" + batch + ".json"
+        git.written[resultPath] = result(batch, good).put("summary", "unwanted overwrite").toString().toByteArray()
+        assertFalse(cloud.pull(store).contains("1 条新分析"))
+        assertTrue(cloud.pull(store, requestedBatchId = batch).contains("1 条新分析或听辨补充"))
+        val after = store.snapshot().words().first().latest()!!.getJSONObject("result")
+        assertEquals("dɹaɪvʌ", parsePronunciationHeard(after.optJSONObject("heard"))?.ipa)
+        val preserved = JSONObject(after.toString()).apply { remove("heard") }
+        assertEquals(oldAnalysis.toString(), preserved.toString())
+        assertEquals("old summary", store.snapshot().batches().first().getString("summary"))
+        assertTrue(cloud.pull(store, requestedBatchId = batch).contains("0 条新分析"))
+    }
 }

@@ -167,6 +167,8 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     var weakOnly by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
+    var comparison by remember { mutableStateOf<Pair<Int, String?>?>(null) }
+    var comparisonSyncText by remember { mutableStateOf("") }
     var uploadReview by remember { mutableStateOf(false) }
     var uploadExcluded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
@@ -399,6 +401,35 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         }
     }
 
+    fun openComparison(word: JSONObject, attempt: JSONObject?) {
+        stopPlayback()
+        comparisonSyncText = ""
+        comparison = word.wordId() to attempt?.getString("attempt_id")
+        history = false
+    }
+
+    fun syncAnalysis(batchId: String? = null) {
+        if (busy || recording) return
+        busy = true
+        if (batchId != null) comparisonSyncText = "正在同步本批听辨…"
+        exchangeJob = scope.launch {
+            try {
+                message = cloud.pull(store, requestedBatchId = batchId)
+                if (batchId != null) comparisonSyncText = message
+            } catch (e: CancellationException) {
+                message = "停止同步。已导入结果保留。"
+                if (batchId != null) comparisonSyncText = message
+                throw e
+            } catch (e: Exception) {
+                message = "同步失败：" + (e.message ?: "未知错误")
+                if (batchId != null) comparisonSyncText = message
+            } finally {
+                exchangeJob = null
+                busy = false
+            }
+        }
+    }
+
     Dialog(onDismissRequest = { if (!busy && !recording) onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Scaffold(topBar = {
@@ -434,15 +465,8 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                         uploadExcluded = emptySet()
                         uploadReview = true
                     }) { Text("上传") }
-                    TextButton(enabled = !busy && !recording && uploadedIds.isNotEmpty(), onClick = {
-                        busy = true
-                        exchangeJob = scope.launch {
-                            try { message = cloud.pull(store) }
-                            catch (e: CancellationException) { message = "停止同步。已导入结果保留。"; throw e }
-                            catch (e: Exception) { message = "同步失败：" + (e.message ?: "未知错误") }
-                            finally { exchangeJob = null; busy = false }
-                        }
-                    }) { Text("同步分析") }
+                    TextButton(enabled = !busy && !recording && uploadedIds.isNotEmpty(),
+                        onClick = { syncAnalysis() }) { Text("同步分析") }
                 }
             }
         }) { padding ->
@@ -515,6 +539,10 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                         onClick = { playReference(word) }) { Text("标准音") }
                                     TextButton(enabled = !busy && !recording, onClick = { history = true }) { Text("历史") }
                                 }
+                                val comparisonAttempt = if (tab == PronunciationTab.ARCHIVE) lastRetest ?: word.latest() else word.latest()
+                                PronunciationComparisonStrip(word = word.wordText(),
+                                    heard = parsePronunciationHeard(comparisonAttempt?.optJSONObject("result")?.optJSONObject("heard")),
+                                    enabled = !busy && !recording, onOpen = { openComparison(word, comparisonAttempt) })
                                 if (tab == PronunciationTab.ARCHIVE && !archiveRetest) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(if (word.wordId() in due.map { it.wordId() }) "可复测" else if (lastRetest == null) "尚未复测" else "上次复测：" + statusText(root.attemptStatus(lastRetest)),
@@ -614,6 +642,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(statusText(root.attemptStatus(attempt)), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                             TextButton(onClick = { playAttempt(attempt) }, enabled = !busy) { Text("回听") }
+                            TextButton(onClick = { openComparison(historyWord, attempt) }, enabled = !busy) { Text("对照") }
                         }
                         val whenLocal = runCatching { Instant.parse(attempt.getString("created_at")).atZone(java.time.ZoneId.systemDefault())
                             .toLocalDateTime().toString().take(16).replace('T', ' ') }.getOrDefault("")
@@ -639,6 +668,26 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 if (historyWord.attempts().isEmpty()) item { Text("暂无录音") }
             }
         }, confirmButton = { TextButton(onClick = { history = false; stopPlayback() }) { Text("关闭") } })
+    comparison?.let { (wordId, attemptId) ->
+        val word = root?.words()?.firstOrNull { it.wordId() == wordId }
+        if (word != null) {
+            val attempt = word.attempts().firstOrNull { it.optString("attempt_id") == attemptId }
+            val result = attempt?.optJSONObject("result")
+            val heard = parsePronunciationHeard(result?.optJSONObject("heard"))
+            val batchId = attempt?.optString("batch_id").orEmpty()
+            PronunciationComparisonDialog(
+                word = word.wordText(),
+                attemptLabel = if (attempt == null) "本题尚未录音" else
+                    (if (attempt.optBoolean("retest")) "复测" else "练习") + " · " + statusText(root?.attemptStatus(attempt) ?: "new"),
+                heard = heard, onClose = { comparison = null; stopPlayback() },
+                playStandard = if (ttsReady) ({ playReference(word) }) else null,
+                playOriginal = if (attempt != null) ({ playAttempt(attempt) }) else null,
+                syncThisBatch = if (batchId in uploadedIds) ({ syncAnalysis(batchId) }) else null,
+                syncText = comparisonSyncText,
+                busy = busy,
+            )
+        }
+    }
     if (uploadReview) {
         val frozenBatches = unsent.filter { (_, a) -> a.optString("batch_id").isNotBlank() }
             .groupBy { (_, a) -> a.optString("batch_id") }

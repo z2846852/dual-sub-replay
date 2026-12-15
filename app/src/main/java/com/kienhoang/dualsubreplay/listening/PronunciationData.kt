@@ -284,6 +284,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 .associateBy { (_, a) -> a.getString("attempt_id") }
             val seen = HashSet<String>()
             var trusted = 0
+            var scoreChanges = 0
             for (item in rows) {
                 val id = item.getString("attempt_id")
                 require(seen.add(id)) { "分析包含重复的尝试 ID" }
@@ -302,6 +303,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 }
                 val old = attempt.optJSONObject("result")
                 val mayReplace = old == null || (old.optBoolean("provisional") && !provisional)
+                var changed = false
                 if (mayReplace) {
                     val note = if (provisional && status != "uncertain") "缺少可核对的原音摘要或听辨依据，暂不判定。" else item.optString("note").take(2400)
                     val tags = if (verified) item.optJSONArray("error_tags")?.let { values ->
@@ -313,14 +315,28 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                         .put("note", note).put("evidence", if (verified) evidence else "")
                         .put("received_at", Instant.now().toString())
                         .put("provisional", provisional).put("error_tags", JSONArray(tags)))
-                    added++
+                    scoreChanges++
+                    changed = true
                 }
+                // A supplement to an already scored attempt must never replace its grade,
+                // note, old evidence, or timestamps. It must independently carry audio proof.
+                if (verified) {
+                    val heard = parsePronunciationHeard(item.optJSONObject("heard"))
+                    val existing = attempt.optJSONObject("result")
+                    val previous = parsePronunciationHeard(existing?.optJSONObject("heard"))
+                    if (heard != null && existing != null && (previous == null ||
+                            (previous.mode == "uncertain" && heard.mode != "uncertain"))) {
+                        existing.put("heard", heard.asJson())
+                        changed = true
+                    }
+                }
+                if (changed) added++
             }
             val withdrawalStillInEffect = known.values.any { (_, a) -> a.optJSONObject("result")?.optBoolean("withdrawn") == true }
-            if (trusted > 0 && !withdrawalStillInEffect) {
+            if (trusted > 0 && scoreChanges > 0 && !withdrawalStillInEffect) {
                 batch.remove("review_withdrawn")
-                batch.put("summary", incoming.optString("summary").take(12000))
-                batch.put("reinforcement", incoming.optString("reinforcement").take(12000))
+                if (incoming.has("summary")) batch.put("summary", incoming.optString("summary").take(12000))
+                if (incoming.has("reinforcement")) batch.put("reinforcement", incoming.optString("reinforcement").take(12000))
             }
             val knownWords = root.words().mapTo(HashSet()) { it.wordText().lowercase(Locale.ROOT) }
             val existing = root.getJSONArray("candidates").strings()
@@ -654,7 +670,7 @@ internal class PronunciationCloud internal constructor(
     private fun readJson(token: String, path: String): JSONObject? =
         remoteFile(token, path, MAX_JSON_BYTES)?.let { JSONObject(it.toString(Charsets.UTF_8)) }
 
-    suspend fun pull(store: PronunciationStore): String = pronunciationExchange.withLock {
+    suspend fun pull(store: PronunciationStore, requestedBatchId: String? = null): String = pronunciationExchange.withLock {
         withContext(Dispatchers.IO) {
             val token = token()
             verify(token)
@@ -666,8 +682,11 @@ internal class PronunciationCloud internal constructor(
                 result == null || result.optBoolean("provisional")
             }.mapTo(HashSet()) { it.optString("batch_id") }
             val uploadedIds = uploaded.map { it.getString("batch_id") }
+            if (requestedBatchId != null && requestedBatchId !in uploadedIds) {
+                return@withContext "这批录音尚未确认上传。"
+            }
             val failed = ArrayList<String>()
-            val reviewWithdrawals = try {
+            val reviewWithdrawals = if (requestedBatchId != null) emptySet() else try {
                 val index = readJson(token, WITHDRAWALS_PATH)
                 if (index == null) emptySet() else {
                     require(index.getInt("schema_version") == 1) { "撤回索引版本未知" }
@@ -682,9 +701,11 @@ internal class PronunciationCloud internal constructor(
                 emptySet()
             }
             // Check a private withdrawal index even for older batches that locally appear complete.
-            val batchIds = (uploadedIds.filter { it in reviewWithdrawals } + uploadedIds.filter {
-                it in pending || it == uploadedIds.lastOrNull()
-            }).distinct()
+            val batchIds = requestedBatchId?.let { listOf(it) } ?: (
+                uploadedIds.filter { it in reviewWithdrawals } + uploadedIds.filter {
+                    it in pending || it == uploadedIds.lastOrNull()
+                }
+            ).distinct()
             var imported = 0
             var withdrawn = 0
             var found = 0
@@ -720,7 +741,7 @@ internal class PronunciationCloud internal constructor(
                 currentCoroutineContext().ensureActive()
                 store.refillFromRankedRoster(roster)
             } else 0
-            val headline = if (found == 0) "暂未同步到可读分析" else "已同步 · " + imported + " 条新分析"
+            val headline = if (found == 0) "暂未同步到可读分析" else "已同步 · " + imported + " 条新分析或听辨补充"
             headline + (if (withdrawn > 0) "\n已撤回 " + withdrawn + " 条原分析；录音与编号保留。" else "") +
                 (if (replenished > 0) "\n另外已补位 " + replenished + " 词" else "") +
                 if (failed.isEmpty()) "" else "\n跳过失败批次：" + failed.take(3).joinToString("；")
