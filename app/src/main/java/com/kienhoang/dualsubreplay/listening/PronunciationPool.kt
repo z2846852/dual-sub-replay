@@ -167,7 +167,7 @@ private class PronunciationStore(context: Context) {
         root.batches().first { it.getString("batch_id") == id }.put("uploaded", true)
     }
 
-    @Synchronized fun importResult(batchId: String, incoming: JSONObject): Int {
+    @Synchronized fun importResult(batchId: String, incoming: JSONObject, fallbackWords: List<String>): Int {
         require(incoming.getInt("schema_version") == 1 && incoming.getString("batch_id") == batchId)
         val rows = incoming.getJSONArray("items").rows()
         require(rows.size <= 5000)
@@ -204,6 +204,10 @@ private class PronunciationStore(context: Context) {
                     }
                 }
             }
+            // Prioritize targeted AI candidates, then use the published ranked vocabulary to keep the pool full.
+            val shortage = (POOL_SIZE - root.activeWords().size - candidates.length()).coerceAtLeast(0)
+            fallbackWords.asSequence().filter { it.matches(Regex("[A-Za-z][A-Za-z'-]{0,47}")) }
+                .filter { knownWords.add(it.lowercase(Locale.ROOT)) }.take(shortage).forEach { candidates.put(it) }
             refill(root)
         }
         return added
@@ -311,6 +315,15 @@ private class PronunciationCloud(context: Context) {
         "已上传 " + pairs.size + " 条录音 · " + id.take(8) + "。请让 Dot 分析后同步结果"
     }
 
+    private fun readJson(token: String, path: String): JSONObject? {
+        val response = request("GET", "/contents/" + path + "?ref=main", token) ?: return null
+        val envelope = JSONObject(response)
+        require(envelope.optString("encoding") == "base64") { "分析文件过大或格式不支持" }
+        val raw = Base64.decode(envelope.getString("content"), Base64.DEFAULT)
+        require(raw.size <= 700000) { "JSON 文件超过 700 KB" }
+        return JSONObject(String(raw, Charsets.UTF_8))
+    }
+
     suspend fun pull(store: PronunciationStore): String = withContext(Dispatchers.IO) {
         val token = token()
         verify(token)
@@ -322,14 +335,15 @@ private class PronunciationCloud(context: Context) {
         val batchIds = uploaded.map { it.getString("batch_id") }.filter { it in pending || it == uploaded.lastOrNull()?.optString("batch_id") }
         var imported = 0
         var found = 0
+        var fallback: List<String>? = null
         for (id in batchIds) {
             currentCoroutineContext().ensureActive()
-            val response = request("GET", "/contents/" + REMOTE_ROOT + "/results/" + id + ".json?ref=main", token) ?: continue
-            val envelope = JSONObject(response)
-            require(envelope.optString("encoding") == "base64") { "分析文件过大或格式不支持" }
-            val raw = Base64.decode(envelope.getString("content"), Base64.DEFAULT)
-            require(raw.size <= 700000) { "分析文件超过 700 KB" }
-            imported += store.importResult(id, JSONObject(String(raw, Charsets.UTF_8)))
+            val result = readJson(token, REMOTE_ROOT + "/results/" + id + ".json") ?: continue
+            if (fallback == null) fallback = runCatching {
+                val roster = readJson(token, "content/vocabulary/ngsl-derived-top3000-v1.json") ?: return@runCatching emptyList()
+                roster.getJSONArray("words").rows().sortedBy { it.getInt("rank") }.map { it.getString("word") }
+            }.getOrDefault(emptyList())
+            imported += store.importResult(id, result, fallback.orEmpty())
             found++
         }
         if (found == 0) "暂未找到待同步的分析结果" else "同步完成 · 新增 " + imported + " 条发音分析"
