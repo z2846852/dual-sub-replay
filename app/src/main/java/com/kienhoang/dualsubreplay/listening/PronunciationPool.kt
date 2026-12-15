@@ -318,17 +318,24 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         if (word != null && autoReference && ttsReady && tab == PronunciationTab.TRAIN && !recording) playReference(word)
     }
 
-    fun next() {
-        val index = grid.indexOfFirst { it.wordId() == selected }
-        val after = grid.drop(index + 1) + grid.take(index.coerceAtLeast(0))
-        val following = after.firstOrNull {
-            activeStatus[it.wordId()] in setOf("new", "red", "yellow", "uncertain", "assisted")
+    fun moveForward(wrap: Boolean, onlyUnrecorded: Boolean = false) {
+        // A recording intentionally kept only on the phone still counts as recorded.
+        val unrecordedIds = if (onlyUnrecorded) grid.filter { it.attempts().isEmpty() }.mapTo(HashSet()) { it.wordId() }
+            else emptySet()
+        val move = findPronunciationGridMove(grid.map { it.wordId() }, selected, wrap) { id ->
+            !onlyUnrecorded || id in unrecordedIds
         }
-        if (following == null) message = "本组没有其他待练词。可回听、重录或上传。"
-        else {
-            select(following.wordId())
-            scope.launch { gridState.scrollToItem(grid.indexOf(following)) }
+        if (move == null) {
+            message = when {
+                onlyUnrecorded -> "本组没有其他未录词，可查看录音或继续重录。"
+                !wrap -> message + " · 已到本组末尾"
+                else -> "本组没有其他词。"
+            }
+            return
         }
+        select(move.wordId)
+        if (move.wrapped) message = if (onlyUnrecorded) "已从本组开头找到未录词。" else "已返回本组开头。"
+        scope.launch { gridState.scrollToItem(move.index) }
     }
 
     fun startRecording() {
@@ -360,7 +367,9 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { message = "未保存：" + (e.message ?: "录音失败") }
             finally { recording = false; captureStop = null }
-            if (saved && autoNext && !isRetest && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) next()
+            if (saved && autoNext && !isRetest && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                moveForward(wrap = false)
+            }
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -482,6 +491,10 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                     if (tab == PronunciationTab.TRAIN) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("点击编号切换", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            if (!weakOnly) TextButton(
+                                onClick = { moveForward(wrap = true, onlyUnrecorded = true) },
+                                enabled = !recording && !busy && grid.isNotEmpty(),
+                            ) { Text("找未录") }
                             FilterChip(selected = weakOnly, onClick = { weakOnly = !weakOnly },
                                 enabled = !recording && !busy, label = { Text("只练弱点") })
                         }
@@ -536,7 +549,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                         }, modifier = Modifier.weight(1f)) { Text(if (recording) "保存录音" else if (archiveRetest) "录制复测" else "录音 / 重录") }
                                         OutlinedButton(enabled = !busy, onClick = {
                                             if (recording) abortCapture()
-                                            else if (archiveRetest) archiveRetest = false else next()
+                                            else if (archiveRetest) archiveRetest = false else moveForward(wrap = true)
                                         }) { Text(if (recording || archiveRetest) "取消" else "下一词") }
                                     }
                                 }
@@ -585,7 +598,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(autoNext, onCheckedChange = { autoNext = it; prefs.edit().putBoolean("next", it).apply() })
-                    Text("成功保存后自动下一词")
+                    Text("保存后按编号前进，末尾停止")
                 }
             }
         }, confirmButton = { TextButton(onClick = { settings = false }) { Text("完成") } })
