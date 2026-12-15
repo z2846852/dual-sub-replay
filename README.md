@@ -84,6 +84,10 @@ Replay 的兼容差分工具、更新策略、磁盘缓存和测试报告已归�
 
 **验证边界：**上述内容是当前 `main` 中有实现的行为，不保证所有输入法、网络和手机机型已完成真机测试；当前最新可安装版本及构建状态请以 [Releases](https://github.com/z2846852/dual-sub-replay/releases/latest) 和 [Actions](https://github.com/z2846852/dual-sub-replay/actions/workflows/personal-fast-apk.yml) 为准，避免把 README 的描述当作现场构建结果。
 
+## 发音消消乐（第一版，待构建与真机验证）
+
+English 首页新增独立「发音消消乐 · 360 词」，不改原英英词汇训练。首批优先 driver、Java，之后复用原 360 高频词顺序；编号一旦分配不重复使用。可点击编号格子定位，输入法文字可选，原始 16 kHz 单声道 WAV 必须录入，显示实时波形。本机英文 TTS 和静音自动结束/下一词可以关闭。录音及尝试独立持久化；仅用户手动上传时以 ZIP 分包发往已确认私有的 English 仓库。手动同步 Dot/Astra 写入的分析，绿色移入已完成，红黄与不确定留在池中；优先补入 AI 候选，不足时使用 English 已发布的 3000 高频词表。候选不足时明确显示缺口。历史录音保留，显示总览、弱点及批次强化建议。没有内置 Astra API，也不把输入法转写当发音正确的证据。详见 [私有 English 交换协议](https://github.com/z2846852/english/blob/main/docs/pronunciation-pool-v1.md)。当前尚未完成 APK 构建、真机录音、上传或真实 Astra 分析验证；延迟复测、自动子代理调度、云端恢复未实现。
+
 ## 语音模块 Demo（实验）
 
 即时翻译 → 语音模块 Demo。录一次英文，回听 WAV，逐项测试系统默认、系统离线、Sherpa-ONNX Zipformer en-20M、Gemini 原生音频接口，显示文本与耗时。Zipformer 首次手动下载约 45 MB；Gemini 仅在明确点击上传时使用原有 AI Key。系统识别音频注入要求 Android 13+，厂商服务可能忽略输入。当前仅前台实验，不改原输入法与逐句训练；未接入锁屏流水。My Kit 固定快照：0400cdcd2199aee93d369c15157104ab3d514272。
