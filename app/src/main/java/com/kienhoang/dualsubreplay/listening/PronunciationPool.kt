@@ -30,6 +30,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -191,7 +195,11 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     var view by remember(store) { mutableStateOf<JSONObject?>(null) }
     var tab by remember { mutableStateOf(PronunciationTab.TRAIN) }
     var selected by remember { mutableIntStateOf(prefs.getInt("selected", 1)) }
-    var transcript by remember { mutableStateOf("") }
+    val drafts = remember(context) { context.getSharedPreferences("pronunciation_word_drafts_v1", Context.MODE_PRIVATE) }
+    var gridExpanded by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchText by remember { mutableStateOf("") }
+    var gridScrollTarget by remember { mutableStateOf<Int?>(null) }
     var autoReference by remember { mutableStateOf(prefs.getBoolean("reference", false)) }
     var useKk by remember { mutableStateOf(prefs.getBoolean("pronunciation_kk", false)) }
     var weakOnly by remember { mutableStateOf(false) }
@@ -286,6 +294,36 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     val counts = remember(stages) { stages.values.groupingBy { it }.eachCount() }
     val current = grid.firstOrNull { it.wordId() == selected }
     val gridState = rememberLazyGridState()
+    val draftKey = current?.let { (if (tab == PronunciationTab.ARCHIVE) "retest_" else "word_") + it.wordId() }
+    var transcript by remember(draftKey) {
+        mutableStateOf(draftKey?.let { key ->
+            drafts.getString(key, null) ?: (if (tab == PronunciationTab.ARCHIVE) current?.latestRetest() else current?.latest())
+                ?.optString("transcript").orEmpty()
+        }.orEmpty())
+    }
+    fun saveDraft(value: String) {
+        transcript = value.take(500)
+        draftKey?.let { drafts.edit().putString(it, transcript).apply() }
+    }
+    val canExpandGrid by rememberUpdatedState(!gridExpanded && !busy && !recording)
+    val gridExpansion = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (canExpandGrid && available.y < -8f) {
+                    gridExpanded = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(grid, gridScrollTarget) {
+        val id = gridScrollTarget ?: return@LaunchedEffect
+        val index = grid.indexOfFirst { it.wordId() == id }
+        if (index >= 0) {
+            gridState.scrollToItem(index)
+            gridScrollTarget = null
+        }
+    }
     val canCapture = current != null && (tab == PronunciationTab.TRAIN || tab == PronunciationTab.ARCHIVE)
     var archiveRetest by remember { mutableStateOf(false) }
 
@@ -296,7 +334,6 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         keyboard?.hide()
         selected = id
         if (tab == PronunciationTab.TRAIN) prefs.edit().putInt("selected", id).apply()
-        transcript = ""
         archiveRetest = false
         levels = List(40) { 0f }
     }
@@ -312,6 +349,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         stopPlayback()
         tab = target
         retryIds = null
+        gridExpanded = false
         history = false
         archiveRetest = false
         select(when (target) {
@@ -409,6 +447,8 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         if (tab == PronunciationTab.ARCHIVE && !archiveRetest) return null
         val id = word.wordId()
         val note = transcript
+        focus.clearFocus()
+        keyboard?.hide()
         val isRetest = tab == PronunciationTab.ARCHIVE
         val hadReference = heardRecentReference(System.currentTimeMillis(), prefs.getLong("reference_at_" + id, 0))
         val stop = AtomicBoolean(false)
@@ -482,7 +522,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         weakOnly = false
         retryIds = eligible.map { it.wordId() }.toSet()
         select(eligible.first().wordId())
-        transcript = ""
+        gridExpanded = false
         scope.launch { gridState.scrollToItem(0) }
         message = "重读 " + eligible.size + " 词 · 原录音和评分保留在历史"
     }
@@ -523,6 +563,11 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("发音消消乐", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        stopPlayback()
+                        searchText = ""
+                        searchOpen = true
+                    }, enabled = !busy && !recording) { Text("搜索") }
                     TextButton(onClick = { settings = true }, enabled = !busy && !recording) { Text("设置") }
                     TextButton(onClick = {
                         if (busy) exchangeJob?.cancel() else onClose()
@@ -550,7 +595,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 }
             }
         }, bottomBar = {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 12.dp)) {
+            if (!gridExpanded || tab == PronunciationTab.SUMMARY) Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 12.dp)) {
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val queue = listOfNotNull(
                     if (unsent.isNotEmpty()) "待传 " + unsent.size else null,
@@ -574,7 +619,9 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 }
             }
         }) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
+            Column(Modifier.fillMaxSize().padding(padding)
+                .then(if (gridExpanded) Modifier.navigationBarsPadding() else Modifier)
+                .padding(horizontal = 12.dp)) {
                 if (root == null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else if (tab == PronunciationTab.SUMMARY) {
@@ -623,7 +670,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                         val cardLimit = (maxHeight - 108.dp).coerceAtLeast(maxHeight * .65f)
                         Column(Modifier.fillMaxSize()) {
                             val word = current
-                            if (word != null) key(word.wordId(), tab) {
+                            if (!gridExpanded && word != null) key(word.wordId(), tab) {
                                 val lastRetest = word.latestRetest()
                                 val latest = word.latest() ?: word.attempts().lastOrNull { it.withheld() && !it.optBoolean("retest") }
                                 val attempt = if (tab == PronunciationTab.ARCHIVE) lastRetest ?: latest else latest
@@ -660,7 +707,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                             }
                                         }
                                         if (tab == PronunciationTab.TRAIN || archiveRetest) {
-                                            PronunciationInput(transcript, { transcript = it.take(500) }, ready, recording, levels)
+                                            PronunciationInput(transcript, ::saveDraft, ready, recording, levels)
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 HoldPronunciationButton(
                                                     enabled = !busy && !recording && !referencePlaying && canCapture,
@@ -731,14 +778,29 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                     }
                                 }
                             }
-                            LazyVerticalGrid(columns = GridCells.Adaptive(48.dp), modifier = Modifier.weight(1f),
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (gridExpanded) "词库 · " + grid.size + " 词" else "上滑展开词库", Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(enabled = !busy && !recording, onClick = {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    gridExpanded = !gridExpanded
+                                    if (!gridExpanded) gridScrollTarget = selected
+                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text(if (gridExpanded) "收起 ↓" else "展开 ↑")
+                                }
+                            }
+                            LazyVerticalGrid(columns = GridCells.Adaptive(56.dp), modifier = Modifier.weight(1f).nestedScroll(gridExpansion),
                                 state = gridState, horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 items(grid, key = { it.wordId() }) { cell ->
                                     val stage = stages[cell.wordId()] ?: "new"
                                     val label = "#" + cell.wordId() + " " + cell.wordText() + " " + pronunciationStageLabel(stage)
-                                    PronunciationCell(cell.wordId(), stage, selected == cell.wordId(), label, !recording && !busy, score = cell.wordScore()) {
+                                    PronunciationCell(cell.wordId(), stage, selected == cell.wordId(), label, !recording && !busy,
+                                        score = cell.wordScore(), word = cell.wordText()) {
                                         select(cell.wordId())
+                                        gridExpanded = false
+                                        gridScrollTarget = cell.wordId()
                                     }
                                 }
                             }
@@ -747,6 +809,49 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 }
             }
         }
+    }
+    if (searchOpen) {
+        val query = searchText.trim().removePrefix("#").trim()
+        val matches = remember(active, deferred, completed, query) {
+            (active.map { PronunciationTab.TRAIN to it } +
+                deferred.map { PronunciationTab.DEFERRED to it } +
+                completed.map { PronunciationTab.ARCHIVE to it })
+                .filter { (_, word) -> query.isEmpty() || word.wordText().contains(query, ignoreCase = true) ||
+                    word.wordId().toString() == query }
+                .sortedWith(compareBy<Pair<PronunciationTab, JSONObject>> {
+                    if (it.second.wordText().equals(query, ignoreCase = true) || it.second.wordId().toString() == query) 0 else 1
+                }.thenBy { it.second.wordId() })
+        }
+        AlertDialog(onDismissRequest = { searchOpen = false }, title = { Text("搜索单词 / 编号") },
+            text = {
+                Column {
+                    OutlinedTextField(value = searchText, onValueChange = { searchText = it }, singleLine = true,
+                        label = { Text("英文单词或编号") }, modifier = Modifier.fillMaxWidth())
+                    Text("找到 " + matches.size + " 词", style = MaterialTheme.typography.labelSmall)
+                    LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                        items(matches, key = { it.second.wordId() }) { (targetTab, word) ->
+                            Row(Modifier.fillMaxWidth().clickable {
+                                searchOpen = false
+                                stopPlayback()
+                                if (tab != targetTab) switchTab(targetTab)
+                                retryIds = null
+                                weakOnly = false
+                                gridExpanded = false
+                                select(word.wordId())
+                                gridScrollTarget = word.wordId()
+                            }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("#" + word.wordId() + "  " + word.wordText())
+                                    Text(targetTab.label, style = MaterialTheme.typography.labelSmall)
+                                }
+                                PronunciationBadge(root?.practiceStage(word) ?: "new", word.wordScore())
+                            }
+                            HorizontalDivider()
+                        }
+                        if (matches.isEmpty()) item { Text("没有匹配的单词") }
+                    }
+                }
+            }, confirmButton = { TextButton(onClick = { searchOpen = false }) { Text("关闭") } })
     }
     if (settings) AlertDialog(onDismissRequest = { settings = false }, title = { Text("练习设置") },
         text = {
