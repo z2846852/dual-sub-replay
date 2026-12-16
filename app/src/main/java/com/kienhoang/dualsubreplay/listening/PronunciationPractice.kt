@@ -59,7 +59,8 @@ private fun scoreInk(color: Color): Color =
 
 @Composable
 internal fun PronunciationCell(
-    id: Int, stage: String, current: Boolean, label: String, enabled: Boolean, score: Int? = null, onClick: () -> Unit,
+    id: Int, stage: String, current: Boolean, label: String, enabled: Boolean, score: Int? = null,
+    word: String = "", onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(10.dp)
@@ -68,7 +69,7 @@ internal fun PronunciationCell(
     val foreground = if (score != null) scoreInk(fill) else if (unrecorded) colors.onSurfaceVariant else ink
     val outline = if (colors.background.luminance() < .5f) Color.White else Color(0xFF102135)
     Box(
-        Modifier.height(48.dp).clip(shape)
+        Modifier.height(if (word.isBlank()) 48.dp else 60.dp).clip(shape)
             .background(fill)
             .then(if (current) Modifier.border(3.dp, outline, shape) else Modifier)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -78,9 +79,11 @@ internal fun PronunciationCell(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(id.toString(), color = foreground, style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (current) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            if (word.isNotBlank()) Text(word, color = foreground, style = MaterialTheme.typography.labelSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 3.dp))
             if (score != null) Text("$score", color = foreground, style = MaterialTheme.typography.labelSmall)
         }
-        if (current && score == null) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
+        if (current && score == null && word.isBlank()) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
             .size(12.dp, 3.dp).background(foreground, CircleShape))
     }
 }
