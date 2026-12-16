@@ -191,6 +191,18 @@ class PronunciationDataTest {
         assertEquals("yellow", store.snapshot().completedWords().single().latestRetest()?.getJSONObject("result")?.getString("status"))
     }
 
+    @Test fun numericScoreAcceptsZeroAndHundredButRejectsUnverifiedOrInvalid() {
+        val grade = JSONObject().put("status", "green")
+        assertTrue(grade.numericPronunciationScore() == null)
+        assertTrue(grade.put("score", 0).numericPronunciationScore() == 0)
+        assertTrue(grade.put("score", 100).numericPronunciationScore() == 100)
+        assertTrue(grade.put("score", 101).numericPronunciationScore() == null)
+        assertTrue(grade.put("score", -1).numericPronunciationScore() == null)
+        assertTrue(grade.put("score", "90").numericPronunciationScore() == null)
+        assertTrue(grade.put("score", 90).put("provisional", true).numericPronunciationScore() == null)
+        assertTrue(grade.put("provisional", false).put("status", "uncertain").numericPronunciationScore() == null)
+    }
+
     @Test fun explicitBatchArchivePreservesIdsAndWaitsForRefill() {
         val store = PronunciationStore.isolated(tmp.newFolder(), core + "skylight")
         val before = store.snapshot().words().map { it.wordId() }

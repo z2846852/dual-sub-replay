@@ -403,30 +403,6 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         playMedia("录音回听失败") { it.setDataSource(file.absolutePath) }
     }
 
-    fun changeDeferred(word: JSONObject, park: Boolean) {
-        if (recording || busy) return
-        stopPlayback()
-        busy = true
-        scope.launch {
-            try {
-                val snapshot = withContext(Dispatchers.IO) { store.setDeferred(word.wordId(), park) }
-                view = snapshot
-                val nextGrid = if (park) snapshot.activeWords().let { eligible ->
-                    if (!weakOnly) eligible else eligible.filter { w ->
-                        w.attempts().any { !it.withheld() && it.optJSONObject("result")?.optString("status") in weakStatuses }
-                    }
-                } else snapshot.deferredWords()
-                val next = nextGrid.firstOrNull { it.wordId() > word.wordId() } ?: nextGrid.firstOrNull()
-                select(next?.wordId() ?: 0)
-                if (next != null) scope.launch { gridState.scrollToItem(nextGrid.indexOf(next).coerceAtLeast(0)) }
-                message = if (park) "#${word.wordId()} 已跳过，编号和录音保留。"
-                    else "#${word.wordId()} 已放回练习。"
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { message = "更改失败：" + (e.message ?: "无法保存") }
-            finally { busy = false }
-        }
-    }
-
     fun changeMembership(ids: Set<Int>, target: String, previous: String = "active", allowUndo: Boolean = true) {
         if (busy || recording || ids.isEmpty()) return
         busy = true
@@ -540,7 +516,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                             Text("练习池 ${active.size} 词 · 目标容量 $POOL_SIZE")
                             Text("已放弃 ${deferred.size} 词 · 不占练习位")
                             if (active.size > POOL_SIZE) Text("词条回到练习池后暂多 ${active.size - POOL_SIZE} 词，原编号和录音均保留。")
-                            if (active.size < POOL_SIZE) Text("候选词不足 ${POOL_SIZE - active.size} 个，可请 Dot 补词。")
+                            if (active.size < POOL_SIZE) Text("待补 ${POOL_SIZE - active.size} 个词，下次同步补位。")
                             val independent = submitted.count { (_, a) ->
                                 a.optJSONObject("result")?.optString("status") == "green" && !a.optBoolean("reference_played") &&
                                     a.optJSONObject("result")?.optString("evidence").orEmpty().isNotBlank() && !a.optBoolean("retest")

@@ -9,6 +9,9 @@ on:
       - 'app/src/main/java/**/WordListeningMeaningDrill.kt'
       - 'app/src/main/java/**/DictionaryStudyPage.kt'
       - 'app/src/test/java/**/Core360LessonTest.kt'
+      - 'app/src/main/java/**/Pronunciation*.kt'
+      - 'app/src/test/java/**/Pronunciation*Test.kt'
+      - 'app/src/androidTest/java/**/PronunciationDataTest.kt'
   workflow_dispatch:
     inputs:
       emulator:

@@ -64,7 +64,7 @@ internal fun PronunciationCell(
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(10.dp)
     val unrecorded = stage == "new"
-    val fill = score?.let(::scoreColor) ?: stageColor(stage)
+    val fill = score?.let(::scoreColor) ?: if (stage in setOf("green", "yellow", "red", "assisted")) stageColor("heard") else stageColor(stage)
     val foreground = if (score != null) scoreInk(fill) else if (unrecorded) colors.onSurfaceVariant else ink
     val outline = if (colors.background.luminance() < .5f) Color.White else Color(0xFF102135)
     Box(
@@ -87,7 +87,7 @@ internal fun PronunciationCell(
 
 @Composable
 internal fun PronunciationBadge(stage: String, score: Int? = null) {
-    val fill = score?.let(::scoreColor) ?: stageColor(stage)
+    val fill = score?.let(::scoreColor) ?: if (stage in setOf("green", "yellow", "red", "assisted")) stageColor("heard") else stageColor(stage)
     Text(score?.let { "$it 分" } ?: pronunciationStageLabel(stage), color = if (score != null) scoreInk(fill) else if (stage == "new") MaterialTheme.colorScheme.onSurfaceVariant else ink,
         style = MaterialTheme.typography.labelMedium, modifier = Modifier.background(fill, CircleShape)
             .padding(horizontal = 8.dp, vertical = 3.dp))
