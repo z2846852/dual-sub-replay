@@ -111,7 +111,7 @@ private suspend fun recordPronunciation(
 }
 
 private enum class PronunciationTab(val label: String) {
-    TRAIN("练习"), DEFERRED("未完成"), ARCHIVE("已完成"), SUMMARY("总览"),
+    TRAIN("练习"), DEFERRED("已放弃"), ARCHIVE("已完成"), SUMMARY("总览"),
 }
 
 @Composable
@@ -152,6 +152,10 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     var weakOnly by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
+    var audit by remember { mutableStateOf(false) }
+    var threshold by remember { mutableIntStateOf(prefs.getInt("completion_threshold", 90).coerceIn(0, 100)) }
+    var chosen by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var undoMembership by remember { mutableStateOf<Pair<Set<Int>, String>?>(null) }
     var comparison by remember { mutableStateOf<Pair<Int, String?>?>(null) }
     var comparisonSyncText by remember { mutableStateOf("") }
     var uploadReview by remember { mutableStateOf(false) }
@@ -423,6 +427,22 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         }
     }
 
+    fun changeMembership(ids: Set<Int>, target: String, previous: String = "active", allowUndo: Boolean = true) {
+        if (busy || recording || ids.isEmpty()) return
+        busy = true
+        stopPlayback()
+        scope.launch {
+            try {
+                view = withContext(Dispatchers.IO) { store.setMembership(ids, target) }
+                undoMembership = if (allowUndo) ids to previous else null
+                chosen = chosen - ids
+                message = "已处理 ${ids.size} 词，原编号和录音保留。"
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { message = "归档失败：" + (e.message ?: "无法保存") }
+            finally { busy = false }
+        }
+    }
+
     fun openComparison(word: JSONObject, attempt: JSONObject?) {
         stopPlayback()
         comparisonSyncText = ""
@@ -498,11 +518,14 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                     Text(info.ifBlank { if (submitted.isEmpty()) "本机练习" else "已上传 " + submitted.size + " 条" },
                         modifier = Modifier.weight(1f).heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (undoMembership != null) TextButton(enabled = !busy && !recording, onClick = {
+                        undoMembership?.let { (ids, previous) -> changeMembership(ids, previous, allowUndo = false) }
+                    }) { Text("撤销") }
                     TextButton(enabled = !busy && !recording && unsent.isNotEmpty(), onClick = {
                         uploadExcluded = emptySet()
                         uploadReview = true
                     }) { Text("上传") }
-                    TextButton(enabled = !busy && !recording && uploadedIds.isNotEmpty(),
+                    TextButton(enabled = !busy && !recording && (uploadedIds.isNotEmpty() || active.size < POOL_SIZE),
                         onClick = { syncAnalysis() }) { Text("同步分析") }
                 }
             }
@@ -513,9 +536,9 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 } else if (tab == PronunciationTab.SUMMARY) {
                     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
-                            Text("累计独立通过 / 旧版归档 " + completed.size + " 词", style = MaterialTheme.typography.titleMedium)
+                            Text("累计人工完成 / 旧版归档 " + completed.size + " 词", style = MaterialTheme.typography.titleMedium)
                             Text("练习池 ${active.size} 词 · 目标容量 $POOL_SIZE")
-                            Text("未完成 ${deferred.size} 词 · 不占练习位")
+                            Text("已放弃 ${deferred.size} 词 · 不占练习位")
                             if (active.size > POOL_SIZE) Text("词条回到练习池后暂多 ${active.size - POOL_SIZE} 词，原编号和录音均保留。")
                             if (active.size < POOL_SIZE) Text("候选词不足 ${POOL_SIZE - active.size} 个，可请 Dot 补词。")
                             val independent = submitted.count { (_, a) ->
@@ -567,7 +590,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                     color = MaterialTheme.colorScheme.surfaceContainer) {
                                     Column(Modifier.practiceCardScroll().padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        PronunciationHeading(word.wordId(), word.wordText(), stage, ready) { history = true }
+                                        PronunciationHeading(word.wordId(), word.wordText(), stage, ready, score = result?.numericPronunciationScore()) { history = true }
                                         PronunciationComparisonStrip(word = word.wordText(),
                                             heard = parsePronunciationHeard(result?.optJSONObject("heard")), enabled = ready,
                                             useKk = useKk,
@@ -578,7 +601,10 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                             onOpen = { openComparison(word, attempt) })
                                         if (tab == PronunciationTab.DEFERRED) {
                                             Text("录音可照常上传、同步分析。放回时不挤掉其他词。", style = MaterialTheme.typography.bodySmall)
-                                            OutlinedButton(onClick = { changeDeferred(word, false) }, enabled = ready) { Text("放回练习") }
+                                            Row {
+                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "active", "deferred") }, enabled = ready) { Text("放回练习") }
+                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "completed", "deferred") }, enabled = ready) { Text("已完成") }
+                                            }
                                         }
                                         if (tab == PronunciationTab.ARCHIVE && !archiveRetest) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -586,6 +612,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                                     else "上次复测：" + pronunciationStageLabel(root.pronunciationStageFor(lastRetest)),
                                                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                                                 TextButton(onClick = { archiveRetest = true }, enabled = !busy) { Text("复测") }
+                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "active", "completed") }, enabled = ready) { Text("恢复") }
                                             }
                                         }
                                         if (tab == PronunciationTab.TRAIN || archiveRetest) {
@@ -612,8 +639,14 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                                     else if (archiveRetest) archiveRetest = false else moveForward(wrap = true)
                                                 }) { Text(if (recording || archiveRetest) "取消" else "下一词") }
                                                 if (tab == PronunciationTab.TRAIN && !recording) {
-                                                    TextButton(onClick = { changeDeferred(word, true) }, enabled = ready) { Text("跳过") }
+                                                    TextButton(onClick = { moveForward(wrap = true) }, enabled = ready) { Text("跳过") }
                                                 }
+                                            }
+                                        }
+                                        if (tab == PronunciationTab.TRAIN && !recording) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "completed") }, enabled = ready) { Text("移入已完成") }
+                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "deferred") }, enabled = ready) { Text("移入已放弃") }
                                             }
                                         }
                                         PronunciationFeedback(pronunciationFeedback(result), compact = cardLimit < 340.dp)
@@ -622,10 +655,18 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                             } else if (grid.isEmpty()) {
                                 Text(when {
                                     tab == PronunciationTab.ARCHIVE -> "暂无已完成词"
-                                    tab == PronunciationTab.DEFERRED -> "暂无跳过的词"
+                                    tab == PronunciationTab.DEFERRED -> "暂无已放弃词"
                                     weakOnly -> "暂无待练弱点词"
                                     else -> "训练池暂无词"
                                 })
+                            }
+                            if (tab == PronunciationTab.TRAIN) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("评分 0–100 · 红→黄→绿", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                                    TextButton(enabled = !busy && !recording, onClick = { chosen = emptySet(); audit = true }) {
+                                        Text("批量审核")
+                                    }
+                                }
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 PronunciationLegend(counts, Modifier.weight(1f).heightIn(min = 36.dp), stages[selected])
@@ -642,7 +683,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                                 items(grid, key = { it.wordId() }) { cell ->
                                     val stage = stages[cell.wordId()] ?: "new"
                                     val label = "#" + cell.wordId() + " " + cell.wordText() + " " + pronunciationStageLabel(stage)
-                                    PronunciationCell(cell.wordId(), stage, selected == cell.wordId(), label, !recording && !busy) {
+                                    PronunciationCell(cell.wordId(), stage, selected == cell.wordId(), label, !recording && !busy, score = cell.wordScore()) {
                                         select(cell.wordId())
                                     }
                                 }
@@ -673,6 +714,54 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 }
             }
         }, confirmButton = { TextButton(onClick = { settings = false }) { Text("完成") } })
+    if (audit) {
+        val reviewed = active.filter { it.latest()?.optJSONObject("result") != null }
+            .sortedWith(compareByDescending<JSONObject> { it.wordScore() ?: -1 }.thenBy { it.wordId() })
+        AlertDialog(onDismissRequest = { if (!busy) { audit = false; stopPlayback() } },
+            title = { Text("审核分析 · ${reviewed.size} 词") },
+            text = {
+                Column {
+                    Text("完成阈值 ${threshold} 分 · 已选 ${chosen.size} 词")
+                    Slider(value = threshold.toFloat(), onValueChange = {
+                        threshold = it.toInt()
+                        prefs.edit().putInt("completion_threshold", threshold).apply()
+                    }, valueRange = 0f..100f, steps = 99, enabled = !busy)
+                    Row {
+                        TextButton(enabled = !busy, onClick = {
+                            chosen = reviewed.filter { (it.wordScore() ?: -1) >= threshold }.map { it.wordId() }.toSet()
+                        }) { Text("选中达标词") }
+                        TextButton(enabled = !busy, onClick = { chosen = emptySet() }) { Text("清空") }
+                    }
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        items(reviewed, key = { it.wordId() }) { word ->
+                            val attempt = word.latest()
+                            val result = attempt?.optJSONObject("result")
+                            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(word.wordId() in chosen, enabled = !busy, onCheckedChange = { checked ->
+                                        chosen = if (checked) chosen + word.wordId() else chosen - word.wordId()
+                                    })
+                                    Text("#${word.wordId()} ${word.wordText()} · ${word.wordScore()?.let { "$it 分" } ?: pronunciationStageLabel(root?.practiceStage(word) ?: "new")}",
+                                        Modifier.weight(1f))
+                                    if (attempt != null) TextButton(onClick = { playAttempt(attempt) }) { Text("回听") }
+                                }
+                                PronunciationFeedback(pronunciationFeedback(result), compact = true)
+                            }
+                        }
+                        if (reviewed.isEmpty()) item { Text("尚无 AI 分析结果") }
+                    }
+                    TextButton(enabled = !busy && chosen.isNotEmpty(), onClick = {
+                        changeMembership(chosen, "deferred")
+                    }) { Text("移入已放弃 (${chosen.size})") }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy && chosen.isNotEmpty(), onClick = {
+                    changeMembership(chosen, "completed")
+                }) { Text("移入已完成 (${chosen.size})") }
+            },
+            dismissButton = { TextButton(enabled = !busy, onClick = { audit = false; stopPlayback() }) { Text("关闭") } })
+    }
     val historyWord = current
     if (history && historyWord != null && root != null) AlertDialog(onDismissRequest = { history = false; stopPlayback() },
         title = { Text("#" + historyWord.wordId() + " " + historyWord.wordText() + " · 历史") },
@@ -682,7 +771,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                     val result = attempt.optJSONObject("result")
                     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(pronunciationStageLabel(root.pronunciationStageFor(attempt)), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Text(result?.numericPronunciationScore()?.let { "$it 分" } ?: pronunciationStageLabel(root.pronunciationStageFor(attempt)), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                             TextButton(onClick = { playAttempt(attempt) }, enabled = !busy) { Text("回听") }
                             TextButton(onClick = { openComparison(historyWord, attempt) }, enabled = !busy) { Text("对照") }
                         }

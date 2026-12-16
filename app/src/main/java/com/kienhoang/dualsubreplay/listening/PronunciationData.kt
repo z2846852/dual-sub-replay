@@ -108,7 +108,7 @@ internal fun JSONObject.attempts() = getJSONArray("attempts").rows()
 internal fun JSONObject.latest() = attempts().lastOrNull { !it.withheld() && !it.optBoolean("retest") }
 internal fun JSONObject.latestRetest() = attempts().lastOrNull { it.optBoolean("retest") && !it.withheld() }
 internal fun JSONObject.retestDue(now: Long): Boolean {
-    if (outcome() != "green") return false
+    if (!completed()) return false
     if (latestRetest()?.let { it.optJSONObject("result") == null && !it.optBoolean("withheld") } == true) return false
     val anchor = latestRetest() ?: latest() ?: return false
     val stamp = anchor.optJSONObject("result")?.optString("received_at").orEmpty()
@@ -118,9 +118,19 @@ internal fun JSONObject.retestDue(now: Long): Boolean {
 }
 internal fun JSONObject.outcome() = latest()?.optJSONObject("result")?.optString("status").orEmpty()
 internal fun JSONObject.deferred() = optBoolean("deferred")
-internal fun JSONObject.activeWords() = words().filter { !it.deferred() && it.outcome() != "green" }
-internal fun JSONObject.deferredWords() = words().filter { it.deferred() && it.outcome() != "green" }
-internal fun JSONObject.completedWords() = words().filter { it.outcome() == "green" }
+internal fun JSONObject.completed() = optBoolean("completed")
+internal fun JSONObject.activeWords() = words().filter { !it.deferred() && !it.completed() }
+internal fun JSONObject.deferredWords() = words().filter { it.deferred() && !it.completed() }
+internal fun JSONObject.completedWords() = words().filter { it.completed() }
+
+// A numeric grade must come from verified audio analysis, never a status-to-score guess.
+internal fun JSONObject.numericPronunciationScore(): Int? {
+    if (optBoolean("provisional") || optBoolean("withdrawn") || optString("status") == "uncertain") return null
+    val n = opt("score") as? Number ?: return null
+    val value = n.toDouble()
+    return if (value.isFinite() && value in 0.0..100.0 && value % 1.0 == 0.0) value.toInt() else null
+}
+internal fun JSONObject.wordScore() = latest()?.optJSONObject("result")?.numericPronunciationScore()
 internal fun JSONObject.wordId() = getInt("word_id")
 internal fun JSONObject.wordText() = getString("word")
 internal fun JSONObject.batches() = getJSONArray("batches").rows()
@@ -155,6 +165,17 @@ internal class PronunciationStore private constructor(private val dir: File, ros
         JSONObject(stateFile.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }).also {
             require(it.getInt("schema_version") == 1) { "不支持的发音记录版本" }
             it.words(); it.batches(); it.getJSONArray("candidates")
+            // Preserve old completed words once; subsequent AI results never change membership.
+            if (!it.optBoolean("manual_archive_v1")) {
+                it.words().forEach { word ->
+                    if (word.outcome() == "green") {
+                        word.put("completed", true)
+                        word.remove("deferred")
+                    }
+                }
+                it.put("manual_archive_v1", true)
+                save(it)
+            }
             if (it.optInt("pool_capacity") != POOL_SIZE) {
                 // Preserve all earlier assigned IDs. Prefer the original only for migration slots.
                 val known = it.words().mapTo(HashSet()) { word -> word.wordText().lowercase(Locale.ROOT) }
@@ -167,6 +188,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
         }
     } else {
         JSONObject().put("schema_version", 1).put("next_word_id", 1).put("pool_capacity", POOL_SIZE)
+            .put("manual_archive_v1", true)
             .put("words", JSONArray()).put("batches", JSONArray()).put("candidates", JSONArray(roster))
             .also { refill(it); save(it) }
     }
@@ -202,7 +224,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
     @Synchronized fun addAttempt(id: Int, transcript: String, referencePlayed: Boolean, wav: ByteArray, retest: Boolean) {
         require(validPronunciationWav(wav)) { "没有有效录音" }
         val word = state.words().firstOrNull { it.wordId() == id } ?: error("词条不存在")
-        require((word.outcome() == "green") == retest) { "此词状态已变化，请重新选择" }
+        require(word.completed() == retest) { "此词状态已变化，请重新选择" }
         require(retest || !word.deferred()) { "请先把词放回练习" }
         val attemptId = UUID.randomUUID().toString()
         val audio = AtomicFile(audioFile(attemptId))
@@ -230,18 +252,24 @@ internal class PronunciationStore private constructor(private val dir: File, ros
         }
     }
 
-    // Parking a word never changes its attempt status, upload eligibility, permanent ID or WAV.
-    @Synchronized fun setDeferred(wordId: Int, deferred: Boolean): JSONObject {
+    // Membership is an explicit, atomic user action, not a consequence of AI grades.
+    // Leave vacancies visible until the next analysis sync. Never remove attempts or IDs.
+    @Synchronized fun setMembership(ids: Set<Int>, target: String): JSONObject {
+        require(target in setOf("active", "completed", "deferred"))
+        if (ids.isEmpty()) return snapshot()
         change { root ->
-            val word = root.words().firstOrNull { it.wordId() == wordId } ?: error("词条不存在")
-            require(word.outcome() != "green") { "此词已完成，请重新选择" }
-            if (deferred) {
-                word.put("deferred", true)
-                refill(root)
-            } else word.remove("deferred")
+            val selected = root.words().filter { it.wordId() in ids }
+            require(selected.size == ids.size) { "词条不存在，请重新选择" }
+            selected.forEach { word ->
+                word.put("completed", target == "completed")
+                word.put("deferred", target == "deferred")
+            }
         }
         return snapshot()
     }
+
+    @Synchronized fun setDeferred(wordId: Int, deferred: Boolean): JSONObject =
+        setMembership(setOf(wordId), if (deferred) "deferred" else "active")
 
     @Synchronized fun setWithheld(id: String, value: Boolean) = change { root ->
         val attempt = root.allAttempts().first { (_, a) -> a.getString("attempt_id") == id }.second
@@ -321,7 +349,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 // A blind listen is not a score. Allow an explicitly synced, newly evidenced
                 // grade for that WAV; never revise an existing grade through this path.
                 val newGrade = old != null && old.optString("status") == "uncertain" &&
-                    word.deferred() && verified && effectiveStatus != "uncertain" &&
+                    verified && effectiveStatus != "uncertain" &&
                     evidence != old.optString("evidence")
                 val mayReplace = old == null || (old.optBoolean("provisional") && !provisional) || newGrade
                 var changed = false
@@ -344,6 +372,9 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                             replacement.put("heard", it.asJson())
                         }
                     }
+                    if (verified && effectiveStatus != "uncertain") {
+                        item.numericPronunciationScore()?.let { replacement.put("score", it) }
+                    }
                     attempt.put("result", replacement)
                     scoreChanges++
                     changed = true
@@ -353,6 +384,15 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 if (verified) {
                     val heard = parsePronunciationHeard(item.optJSONObject("heard"))
                     val existing = attempt.optJSONObject("result")
+                    // Allow a missing numeric score to be added later without rewriting the grade.
+                    val numeric = item.numericPronunciationScore()
+                    if (existing != null && numeric != null &&
+                        existing.optString("status") == effectiveStatus &&
+                        !existing.optBoolean("provisional") && !existing.optBoolean("withdrawn") &&
+                        existing.numericPronunciationScore() == null) {
+                        existing.put("score", numeric)
+                        changed = true
+                    }
                     val previous = parsePronunciationHeard(existing?.optJSONObject("heard"))
                     if (heard != null && existing != null && (previous == null ||
                             (previous.mode == "uncertain" && heard.mode != "uncertain"))) {
@@ -432,7 +472,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
 
     @Synchronized fun refillFromRankedRoster(fallbackWords: List<String>): Int {
         val before = state.activeWords().size
-        if (before >= POOL_SIZE || fallbackWords.isEmpty()) return 0
+        if (before >= POOL_SIZE) return 0
         change { root ->
             val known = root.words().mapTo(HashSet()) { it.wordText().lowercase(Locale.ROOT) }
             val candidates = root.getJSONArray("candidates")
@@ -710,7 +750,8 @@ internal class PronunciationCloud internal constructor(
             val pending = state.allAttempts().filter { (word, attempt) ->
                 val result = attempt.optJSONObject("result")
                 result == null || result.optBoolean("provisional") ||
-                    (word.deferred() && result.optString("status") == "uncertain")
+                    (result.optString("status") == "uncertain" ||
+                        (!word.completed() && result.numericPronunciationScore() == null))
             }.mapTo(HashSet()) { (_, attempt) -> attempt.optString("batch_id") }
             val uploadedIds = uploaded.map { it.getString("batch_id") }
             if (requestedBatchId != null && requestedBatchId !in uploadedIds) {

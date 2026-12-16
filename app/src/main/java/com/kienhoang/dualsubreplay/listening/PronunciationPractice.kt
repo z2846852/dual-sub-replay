@@ -51,39 +51,50 @@ private fun stageColor(stage: String): Color = when (stage) {
 
 private val ink = Color(0xFF102135)
 
+private fun scoreColor(score: Int): Color =
+    Color.hsl(score.coerceIn(0, 100) * 1.2f, 1f, .5f)
+
+private fun scoreInk(color: Color): Color =
+    if (color.luminance() > .179f) Color.Black else Color.White
+
 @Composable
 internal fun PronunciationCell(
-    id: Int, stage: String, current: Boolean, label: String, enabled: Boolean, onClick: () -> Unit,
+    id: Int, stage: String, current: Boolean, label: String, enabled: Boolean, score: Int? = null, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(10.dp)
     val unrecorded = stage == "new"
+    val fill = score?.let(::scoreColor) ?: stageColor(stage)
+    val foreground = if (score != null) scoreInk(fill) else if (unrecorded) colors.onSurfaceVariant else ink
     val outline = if (colors.background.luminance() < .5f) Color.White else Color(0xFF102135)
     Box(
         Modifier.height(48.dp).clip(shape)
-            .background(stageColor(stage))
+            .background(fill)
             .then(if (current) Modifier.border(3.dp, outline, shape) else Modifier)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label; selected = current },
+            .semantics { contentDescription = label + (score?.let { " $it 分" } ?: ""); selected = current },
         contentAlignment = Alignment.Center,
     ) {
-        Text(id.toString(), color = if (unrecorded) colors.onSurfaceVariant else ink,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (current) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
-        if (current) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
-            .size(12.dp, 3.dp).background(if (unrecorded) colors.onSurface else ink, CircleShape))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(id.toString(), color = foreground, style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (current) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+            if (score != null) Text("$score", color = foreground, style = MaterialTheme.typography.labelSmall)
+        }
+        if (current && score == null) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
+            .size(12.dp, 3.dp).background(foreground, CircleShape))
     }
 }
 
 @Composable
-internal fun PronunciationBadge(stage: String) {
-    Text(pronunciationStageLabel(stage), color = if (stage == "new") MaterialTheme.colorScheme.onSurfaceVariant else ink,
-        style = MaterialTheme.typography.labelMedium, modifier = Modifier.background(stageColor(stage), CircleShape)
+internal fun PronunciationBadge(stage: String, score: Int? = null) {
+    val fill = score?.let(::scoreColor) ?: stageColor(stage)
+    Text(score?.let { "$it 分" } ?: pronunciationStageLabel(stage), color = if (score != null) scoreInk(fill) else if (stage == "new") MaterialTheme.colorScheme.onSurfaceVariant else ink,
+        style = MaterialTheme.typography.labelMedium, modifier = Modifier.background(fill, CircleShape)
             .padding(horizontal = 8.dp, vertical = 3.dp))
 }
 
 @Composable
-internal fun PronunciationHeading(id: Int, word: String, stage: String, enabled: Boolean, onHistory: () -> Unit) {
+internal fun PronunciationHeading(id: Int, word: String, stage: String, enabled: Boolean, score: Int? = null, onHistory: () -> Unit) {
     val title = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
     val label = MaterialTheme.typography.labelLarge
     val badge = MaterialTheme.typography.labelMedium
@@ -92,13 +103,13 @@ internal fun PronunciationHeading(id: Int, word: String, stage: String, enabled:
         // Measure the actual typeface: long words get the whole line rather than breaking
         // between a badge and the history button. The budget covers gaps, padding and button.
         val separate = measure.measure(word, title).size.width + measure.measure("#" + id, label).size.width +
-            measure.measure(pronunciationStageLabel(stage), badge).size.width +
+            measure.measure(score?.let { "$it 分" } ?: pronunciationStageLabel(stage), badge).size.width +
             with(androidx.compose.ui.platform.LocalDensity.current) { 102.dp.roundToPx() } > constraints.maxWidth
         Column {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("#" + id, color = MaterialTheme.colorScheme.onSurfaceVariant, style = label)
                 if (separate) Spacer(Modifier.weight(1f)) else Text(word, Modifier.weight(1f), style = title)
-                PronunciationBadge(stage)
+                PronunciationBadge(stage, score)
                 TextButton(enabled = enabled, onClick = onHistory, contentPadding = PaddingValues(0.dp)) { Text("历史") }
             }
             if (separate) Text(word, style = title, modifier = Modifier.fillMaxWidth())
