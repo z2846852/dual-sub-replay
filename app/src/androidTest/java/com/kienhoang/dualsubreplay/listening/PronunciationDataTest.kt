@@ -85,16 +85,16 @@ class PronunciationDataTest {
         val blind = item(word, attempt, "uncertain").put("heard",
             PronunciationHeard("ipa_estimate", "dʒɑvə", "", emptyList()).asJson())
         val first = result(batch, blind)
-        assertEquals(1, store.importResult(batch, first, emptyList(), hashes))
-        assertEquals(0, store.importResult(batch, result(batch, item(word, attempt, "green")), emptyList(), hashes))
+        assertEquals(1, store.importResult(batch, first, hashes))
+        assertEquals(0, store.importResult(batch, result(batch, item(word, attempt, "green")), hashes))
         val later = item(word, attempt, "green").put("evidence", "有新的原音判断依据")
-        assertEquals(0, store.importResult(batch, result(batch, later), emptyList(), emptyMap()))
-        assertEquals(1, store.importResult(batch, result(batch, later), emptyList(), hashes))
+        assertEquals(0, store.importResult(batch, result(batch, later), emptyMap()))
+        assertEquals(1, store.importResult(batch, result(batch, later), hashes))
         val revised = store.snapshot().deferredWords().single().latest()!!.getJSONObject("result")
         assertEquals("assisted", revised.getString("status"))
         assertEquals("uncertain", revised.getJSONObject("prior_listening").getString("status"))
         assertEquals("dʒɑvə", revised.getJSONObject("heard").getString("ipa"))
-        assertEquals(0, store.importResult(batch, result(batch, later.put("status", "red")), emptyList(), hashes))
+        assertEquals(0, store.importResult(batch, result(batch, later.put("status", "red")), hashes))
     }
 
     @Test fun bundledPhonemeCanOpenAsAnUncompressedAndroidAsset() {
@@ -117,7 +117,7 @@ class PronunciationDataTest {
         assertEquals(listOf("driver", "Java") + core, words.map { it.wordText() })
     }
 
-    @Test fun legacyMigrationPreservesIdsRecordsAndAddsOriginalCandidates() {
+    @Test fun legacyMigrationPreservesIdsAndQueuesCandidatesUntilExplicitRefill() {
         val dir = tmp.newFolder()
         val words = (listOf("driver", "Java") + core).take(360).mapIndexed { index, word ->
             JSONObject().put("word_id", index + 1).put("word", word).put("attempts", JSONArray())
@@ -132,9 +132,9 @@ class PronunciationDataTest {
         wav.writeBytes(syntheticWav())
         val upgraded = PronunciationStore.isolated(dir, core)
         val state = upgraded.snapshot()
-        assertEquals(362, state.activeWords().size)
-        assertEquals("decide", state.words()[360].wordText())
-        assertEquals("language", state.words()[361].wordText())
+        assertEquals(360, state.activeWords().size)
+        assertEquals(361, state.getInt("next_word_id"))
+        assertEquals(listOf("decide", "language", "drizzle"), state.getJSONArray("candidates").strings())
         assertEquals(attempt.toString(), state.words()[1].attempts().single().toString())
         assertArrayEquals(syntheticWav(), wav.readBytes())
         assertEquals(state.toString(), PronunciationStore.isolated(dir, core).snapshot().toString())
@@ -150,9 +150,9 @@ class PronunciationDataTest {
         val first = word.attempts().first()
         val last = word.attempts().last()
         val hashes = word.attempts().associate { it.getString("attempt_id") to hash(syntheticWav()) }
-        store.importResult(oldBatch, result(oldBatch, item(word, first, "green")), listOf("fallback"), hashes)
+        store.importResult(oldBatch, result(oldBatch, item(word, first, "green")), hashes)
         assertEquals("pending", store.snapshot().displayStatus(store.snapshot().words().first()))
-        store.importResult(newBatch, result(newBatch, item(word, last, "green")), listOf("fallback"), hashes)
+        store.importResult(newBatch, result(newBatch, item(word, last, "green")), hashes)
         assertEquals("assisted", store.snapshot().words().first().outcome())
         assertTrue(store.snapshot().completedWords().isEmpty())
         assertEquals("green", store.snapshot().words().first().attempts().first().getJSONObject("result").getString("status"))
@@ -168,24 +168,24 @@ class PronunciationDataTest {
         val good = item(word, attempt, "green").put("score", 96)
         val bad = JSONObject(good.toString()).put("audio_sha256", "wrong")
         val hashes = mapOf(id to hash(syntheticWav()))
-        assertEquals(1, store.importResult(batch, result(batch, bad), listOf("fallback"), hashes))
+        assertEquals(1, store.importResult(batch, result(batch, bad), hashes))
         assertEquals("uncertain", store.snapshot().words().first().outcome())
         assertEquals(362, store.snapshot().activeWords().size)
-        assertEquals(1, store.importResult(batch, result(batch, good, candidates = listOf("drive", "driver")), listOf("fallback"), hashes))
+        assertEquals(1, store.importResult(batch, result(batch, good, candidates = listOf("drive", "driver")), hashes))
         assertTrue(store.snapshot().completedWords().isEmpty())
         assertEquals(96, store.snapshot().activeWords().first().wordScore())
         store.setMembership(setOf(1), "completed")
         assertEquals(361, store.snapshot().activeWords().size)
-        store.refillFromRankedRoster(emptyList())
+        store.refillFromRankedRoster(listOf("drive"))
         assertEquals("green", store.snapshot().completedWords().single().outcome())
         assertEquals("drive", store.snapshot().activeWords().last().wordText())
         assertEquals(363, store.snapshot().activeWords().last().wordId())
-        assertEquals(0, store.importResult(batch, result(batch, item(word, attempt, "red")), listOf("fallback"), hashes))
+        assertEquals(0, store.importResult(batch, result(batch, item(word, attempt, "red")), hashes))
         store.addAttempt(1, "", false, syntheticWav(), true)
         val retestBatch = uploadSynthetic(store)
         val archived = store.snapshot().completedWords().single()
         val retest = archived.attempts().last()
-        store.importResult(retestBatch, result(retestBatch, item(archived, retest, "yellow")), listOf("fallback"),
+        store.importResult(retestBatch, result(retestBatch, item(archived, retest, "yellow")),
             mapOf(retest.getString("attempt_id") to hash(syntheticWav())))
         assertEquals(362, store.snapshot().activeWords().size)
         assertEquals("yellow", store.snapshot().completedWords().single().latestRetest()?.getJSONObject("result")?.getString("status"))
@@ -332,9 +332,82 @@ class PronunciationDataTest {
         store.setMembership(setOf(1), "completed")
         assertTrue(cloud.pull(store).contains("0 条新分析"))
         assertEquals("green", store.snapshot().completedWords().single().outcome())
-        assertEquals("drive", store.snapshot().activeWords().last().wordText())
+        assertEquals(361, store.snapshot().activeWords().size)
+        assertEquals(362, store.snapshot().words().size)
         assertTrue(cloud.pull(store).contains("0 条新分析"))
         assertEquals(2, git.calls.count { (method, _) -> method == "PUT" })
+    }
+
+    @Test fun bothAnalysisButtonsKeepVacanciesEvenWithCandidatesOrMissingResults() = kotlinx.coroutines.runBlocking {
+        for (targeted in listOf(false, true)) {
+            val dir = tmp.newFolder()
+            val roster = core + "skylight"
+            val store = PronunciationStore.isolated(dir, roster)
+            store.addAttempt(1, "my draft", false, syntheticWav(), false)
+            val batch = uploadSynthetic(store)
+            store.setMembership(setOf(1), "completed")
+            store.setDeferred(2, true)
+            val before = store.snapshot()
+            val word = before.completedWords().single()
+            val attempt = word.attempts().single()
+            val git = FakeGitHub()
+            val cloud = PronunciationCloud({ "test-token" }, git::open)
+            val requested = if (targeted) batch else null
+            val path = "/contents/data/pronunciation/results/$batch.json"
+            git.written["/contents/content/vocabulary/ngsl-derived-top3000-v1.json"] =
+                """{"words":[{"rank":1,"word":"water"}]}""".toByteArray()
+            assertTrue(cloud.pull(store, requested).contains("暂未同步"))
+            assertEquals(before.toString(), store.snapshot().toString())
+            git.written[path] = result(batch, item(word, attempt, "green").put("score", 93),
+                candidates = if (targeted) listOf("drive") else emptyList()).toString().toByteArray()
+            assertTrue(cloud.pull(store, requested).contains("1 条新分析"))
+            val after = store.snapshot()
+            assertEquals(93, after.completedWords().single().wordScore())
+            assertEquals(before.words().map { it.wordId() to it.wordText() }, after.words().map { it.wordId() to it.wordText() })
+            assertEquals(before.getInt("next_word_id"), after.getInt("next_word_id"))
+            assertEquals(listOf("skylight"), after.getJSONArray("candidates").strings())
+            assertEquals(listOf(1), after.completedWords().map { it.wordId() })
+            assertEquals(listOf(2), after.deferredWords().map { it.wordId() })
+            assertEquals(360, after.activeWords().size)
+            assertEquals("my draft", after.completedWords().single().attempts().single().getString("transcript"))
+            assertArrayEquals(syntheticWav(), store.readAudio(attempt))
+            assertTrue(cloud.pull(store, requested).contains("0 条新分析"))
+            assertEquals(after.toString(), PronunciationStore.isolated(dir, roster).snapshot().toString())
+            assertFalse(git.calls.any { (method, url) -> method != "GET" || url.contains("vocabulary/") })
+        }
+    }
+
+    @Test fun syncingWhileAllWordsAreArchivedNeverRepopulatesThePool() = kotlinx.coroutines.runBlocking {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val batch = uploadSynthetic(store)
+        val all = store.snapshot().words().mapTo(HashSet()) { it.wordId() }
+        val word = store.setMembership(all, "completed").words().first()
+        val git = FakeGitHub()
+        git.written["/contents/data/pronunciation/results/$batch.json"] =
+            result(batch, item(word, word.attempts().single(), "yellow").put("score", 66),
+                candidates = listOf("drive")).toString().toByteArray()
+        val cloud = PronunciationCloud({ "test-token" }, git::open)
+        assertTrue(cloud.pull(store).contains("1 条新分析"))
+        assertTrue(store.snapshot().activeWords().isEmpty())
+        assertEquals(66, store.snapshot().completedWords().first().wordScore())
+        assertEquals(all, store.snapshot().completedWords().mapTo(HashSet()) { it.wordId() })
+        assertEquals(0, store.snapshot().getJSONArray("candidates").length())
+    }
+
+    @Test fun onlyExplicitRefillUsesTheQueueAndRankedRoster() = kotlinx.coroutines.runBlocking {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core + "skylight")
+        store.setMembership(setOf(1, 2), "completed")
+        val git = FakeGitHub()
+        val roster = "/contents/content/vocabulary/ngsl-derived-top3000-v1.json"
+        git.written[roster] = """{"words":[{"rank":3,"word":"late"},{"rank":2,"word":"water"},{"rank":1,"word":"Driver"}]}""".toByteArray()
+        val cloud = PronunciationCloud({ "test-token" }, git::open)
+        assertEquals(2, cloud.refillOnRequest(store))
+        assertEquals(listOf(363 to "skylight", 364 to "water"), store.snapshot().words().takeLast(2).map { it.wordId() to it.wordText() })
+        assertEquals(listOf(1, 2), store.snapshot().completedWords().map { it.wordId() })
+        assertEquals(0, cloud.refillOnRequest(store))
+        assertEquals(1, git.calls.count { (_, path) -> path == roster })
+        assertTrue(git.calls.all { (method, _) -> method == "GET" })
     }
 
     @Test fun incompatibleChunkDoesNotStopGoodBatchOrPublishWrongManifest() = kotlinx.coroutines.runBlocking {
@@ -371,9 +444,9 @@ class PronunciationDataTest {
         val hashes = mapOf(id to hash(syntheticWav()))
         val original = result(firstBatch, item(word, attempt, "green"), candidates = listOf("drive"))
             .put("summary", "old analysis").put("reinforcement", "old guidance")
-        store.importResult(firstBatch, original, emptyList(), hashes)
+        store.importResult(firstBatch, original, hashes)
         store.setMembership(setOf(1), "completed")
-        store.refillFromRankedRoster(emptyList())
+        store.refillFromRankedRoster(listOf("drive"))
         assertEquals(363, store.snapshot().words().size)
         assertEquals("green", store.snapshot().words().first().outcome())
         store.addAttempt(2, "", false, syntheticWav(), false)
@@ -413,7 +486,7 @@ class PronunciationDataTest {
         assertEquals("green", store.snapshot().words().first().outcome())
         assertEquals(362, store.snapshot().activeWords().size)
         // Replaying the same old correction cannot revoke a new verified result.
-        assertEquals(0, store.importResult(firstBatch, withdrawal, emptyList(), hashes))
+        assertEquals(0, store.importResult(firstBatch, withdrawal, hashes))
         assertEquals("green", store.snapshot().words().first().outcome())
     }
 
@@ -426,17 +499,17 @@ class PronunciationDataTest {
         val a = w.map { it.attempts().single() }
         val hashes = a.associate { it.getString("attempt_id") to hash(syntheticWav()) }
         store.importResult(batch, result(batch, item(w[0], a[0], "green"), item(w[1], a[1], "red")),
-            listOf("drive"), hashes)
+            hashes)
         val one = item(w[0], a[0], "uncertain").put("audio_reviewed", false).put("evidence", "")
         val two = item(w[1], a[1], "uncertain").put("audio_reviewed", false).put("evidence", "")
         val bad = JSONObject(two.toString()).put("audio_sha256", "0".repeat(64))
         val before = store.snapshot().toString()
         assertTrue(runCatching { store.importResult(batch, result(batch, one, bad).put("review_withdrawn", true),
-            emptyList(), hashes) }.isFailure)
+            hashes) }.isFailure)
         assertEquals(before, store.snapshot().toString())
         store.audioFile(a[0].getString("attempt_id")).delete()
         assertEquals(2, store.importResult(batch, result(batch, one, two).put("review_withdrawn", true),
-            emptyList(), emptyMap()))
+            emptyMap()))
         assertEquals(listOf("uncertain", "uncertain"), store.snapshot().words().take(2).map { it.outcome() })
     }
 
@@ -449,7 +522,7 @@ class PronunciationDataTest {
         val id = attempt.getString("attempt_id")
         val hashes = mapOf(id to hash(syntheticWav()))
         val old = result(batch, item(word, attempt, "green"), candidates = listOf("drive")).put("summary", "old summary")
-        store.importResult(batch, old, emptyList(), hashes)
+        store.importResult(batch, old, hashes)
         val oldAnalysis = JSONObject(store.snapshot().words().first().latest()!!.getJSONObject("result").toString())
         store.addAttempt(2, "", false, syntheticWav(), false)
         val later = uploadSynthetic(store)
@@ -458,7 +531,7 @@ class PronunciationDataTest {
         val heard = JSONObject().put("mode", "ipa_estimate").put("provenance", "dot_verified_wav_input")
             .put("ipa", "dɹaɪvʌ").put("description", "synthetic")
         val noProof = item(word, attempt, "red").put("audio_reviewed", false).put("heard", heard)
-        assertEquals(0, store.importResult(batch, result(batch, noProof), emptyList(), hashes))
+        assertEquals(0, store.importResult(batch, result(batch, noProof), hashes))
         assertFalse(store.snapshot().words().first().latest()!!.getJSONObject("result").has("heard"))
 
         val good = item(word, attempt, "red").put("heard", heard)

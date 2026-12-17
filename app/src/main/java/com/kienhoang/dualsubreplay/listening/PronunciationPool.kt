@@ -214,6 +214,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     var undoMembership by remember { mutableStateOf<Pair<Set<Int>, String>?>(null) }
     var comparison by remember { mutableStateOf<Pair<Int, String?>?>(null) }
     var comparisonSyncText by remember { mutableStateOf("") }
+    var confirmRefill by remember { mutableStateOf(false) }
     var uploadReview by remember { mutableStateOf(false) }
     var uploadExcluded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
@@ -614,7 +615,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                         uploadExcluded = emptySet()
                         uploadReview = true
                     }) { Text("上传") }
-                    TextButton(enabled = !busy && !recording && (uploadedIds.isNotEmpty() || active.size < POOL_SIZE),
+                    TextButton(enabled = !busy && !recording && uploadedIds.isNotEmpty(),
                         onClick = { syncAnalysis() }) { Text("同步分析") }
                 }
             }
@@ -631,7 +632,12 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                             Text("练习池 ${active.size} 词 · 目标容量 $POOL_SIZE")
                             Text("已放弃 ${deferred.size} 词 · 不占练习位")
                             if (active.size > POOL_SIZE) Text("词条回到练习池后暂多 ${active.size - POOL_SIZE} 词，原编号和录音均保留。")
-                            if (active.size < POOL_SIZE) Text("待补 ${POOL_SIZE - active.size} 个词，下次同步补位。")
+                            if (active.size < POOL_SIZE) {
+                                Text("空余 ${POOL_SIZE - active.size} 个练习位，同步分析不会补词。")
+                                OutlinedButton(enabled = !busy && !recording, onClick = { confirmRefill = true }) {
+                                    Text("手动补词")
+                                }
+                            }
                             val independent = submitted.count { (_, a) ->
                                 a.optJSONObject("result")?.optString("status") == "green" && !a.optBoolean("reference_played") &&
                                     a.optJSONObject("result")?.optString("evidence").orEmpty().isNotBlank() && !a.optBoolean("retest")
@@ -853,6 +859,31 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                 }
             }, confirmButton = { TextButton(onClick = { searchOpen = false }) { Text("关闭") } })
     }
+    if (confirmRefill) AlertDialog(onDismissRequest = { confirmRefill = false },
+        title = { Text("补充新单词？") },
+        text = { Text("从本机候选和 NGSL 词表补入最多 ${(POOL_SIZE - active.size).coerceAtLeast(0)} 个新词。已有编号、录音和评分不变。") },
+        confirmButton = {
+            TextButton(enabled = !busy && !recording, onClick = {
+                confirmRefill = false
+                stopPlayback()
+                busy = true
+                exchangeJob = scope.launch {
+                    try {
+                        val count = cloud.refillOnRequest(store)
+                        message = if (count > 0) "已补入 $count 个新词" else "没有可补充的新词"
+                    } catch (e: CancellationException) {
+                        message = "已停止补词。"
+                        throw e
+                    } catch (e: Exception) {
+                        message = "补词失败：" + (e.message ?: "未知错误")
+                    } finally {
+                        exchangeJob = null
+                        busy = false
+                    }
+                }
+            }) { Text("确认补词") }
+        },
+        dismissButton = { TextButton(onClick = { confirmRefill = false }) { Text("取消") } })
     if (settings) AlertDialog(onDismissRequest = { settings = false }, title = { Text("练习设置") },
         text = {
             Column {

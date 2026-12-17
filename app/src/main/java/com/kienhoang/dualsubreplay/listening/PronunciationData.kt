@@ -177,12 +177,11 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 save(it)
             }
             if (it.optInt("pool_capacity") != POOL_SIZE) {
-                // Preserve all earlier assigned IDs. Prefer the original only for migration slots.
+                // Keep migration candidates queued; reopening a cleared pool must not assign IDs.
                 val known = it.words().mapTo(HashSet()) { word -> word.wordText().lowercase(Locale.ROOT) }
                 val old = it.getJSONArray("candidates").strings()
                 val preferred = (roster + old).filter { word -> known.add(word.lowercase(Locale.ROOT)) }
                 it.put("candidates", JSONArray(preferred)).put("pool_capacity", POOL_SIZE)
-                refill(it)
                 save(it)
             }
         }
@@ -253,7 +252,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
     }
 
     // Membership is an explicit, atomic user action, not a consequence of AI grades.
-    // Leave vacancies visible until the next analysis sync. Never remove attempts or IDs.
+    // Only an explicit refill may consume vacancies. Never remove attempts or IDs.
     @Synchronized fun setMembership(ids: Set<Int>, target: String): JSONObject {
         require(target in setOf("active", "completed", "deferred"))
         if (ids.isEmpty()) return snapshot()
@@ -313,7 +312,8 @@ internal class PronunciationStore private constructor(private val dir: File, ros
         root.batches().first { it.getString("batch_id") == id }.put("uploaded", true)
     }
 
-    @Synchronized fun importResult(batchId: String, incoming: JSONObject, fallbackWords: List<String>, trustedHashes: Map<String, String>): Int {
+    // Analysis is evidence for existing attempts only. Ignore even legacy result candidates.
+    @Synchronized fun importResult(batchId: String, incoming: JSONObject, trustedHashes: Map<String, String>): Int {
         require(incoming.getInt("schema_version") == 1 && incoming.getString("batch_id") == batchId) { "分析批次或版本不匹配" }
         val rows = incoming.getJSONArray("items").rows()
         require(rows.size <= 5000) { "分析条数过多" }
@@ -408,19 +408,6 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 if (incoming.has("summary")) batch.put("summary", incoming.optString("summary").take(12000))
                 if (incoming.has("reinforcement")) batch.put("reinforcement", incoming.optString("reinforcement").take(12000))
             }
-            val knownWords = root.words().mapTo(HashSet()) { it.wordText().lowercase(Locale.ROOT) }
-            val existing = root.getJSONArray("candidates").strings()
-            val incomingWords = if (trusted > 0) incoming.optJSONArray("candidates")?.let { list ->
-                require(list.length() <= 2000) { "候选词过多" }
-                list.strings()
-            }.orEmpty() else emptyList()
-            val prioritized = (incomingWords + existing).map { it.trim() }
-                .filter { isPronunciationCandidate(it) && knownWords.add(it.lowercase(Locale.ROOT)) }.toMutableList()
-            val shortage = (POOL_SIZE - root.activeWords().size - prioritized.size).coerceAtLeast(0)
-            fallbackWords.asSequence().filter(::isPronunciationCandidate)
-                .filter { knownWords.add(it.lowercase(Locale.ROOT)) }.take(shortage).forEach { prioritized.add(it) }
-            root.put("candidates", JSONArray(prioritized))
-            refill(root)
         }
         return added
     }
@@ -740,6 +727,24 @@ internal class PronunciationCloud internal constructor(
     private fun readJson(token: String, path: String): JSONObject? =
         remoteFile(token, path, MAX_JSON_BYTES)?.let { JSONObject(it.toString(Charsets.UTF_8)) }
 
+    // Called only after the separate refill confirmation, never by a score sync.
+    suspend fun refillOnRequest(store: PronunciationStore): Int = pronunciationExchange.withLock {
+        withContext(Dispatchers.IO) {
+            val state = store.snapshot()
+            val vacancies = POOL_SIZE - state.activeWords().size
+            if (vacancies <= 0) return@withContext 0
+            val ranked = if (state.getJSONArray("candidates").length() >= vacancies) emptyList() else {
+                val token = token()
+                verify(token)
+                val roster = readJson(token, "content/vocabulary/ngsl-derived-top3000-v1.json")
+                    ?: error("找不到 NGSL 词表")
+                roster.getJSONArray("words").rows().sortedBy { it.getInt("rank") }.map { it.getString("word") }
+            }
+            currentCoroutineContext().ensureActive()
+            store.refillFromRankedRoster(ranked)
+        }
+    }
+
     suspend fun pull(store: PronunciationStore, requestedBatchId: String? = null): String = pronunciationExchange.withLock {
         withContext(Dispatchers.IO) {
             val token = token()
@@ -781,23 +786,17 @@ internal class PronunciationCloud internal constructor(
             var imported = 0
             var withdrawn = 0
             var found = 0
-            var fallback: List<String>? = null
-            fun loadRoster(): List<String> = runCatching {
-                val roster = readJson(token, "content/vocabulary/ngsl-derived-top3000-v1.json") ?: return@runCatching emptyList()
-                roster.getJSONArray("words").rows().sortedBy { it.getInt("rank") }.map { it.getString("word") }
-            }.getOrDefault(emptyList())
             for (id in batchIds) {
                 currentCoroutineContext().ensureActive()
                 try {
                     val incoming = readJson(token, REMOTE_ROOT + "/results/" + id + ".json") ?: continue
                     val isWithdrawal = incoming.opt("review_withdrawn") == true
-                    if (!isWithdrawal && fallback == null) fallback = loadRoster()
                     val hashes = attempts.filter { it.optString("batch_id") == id }.mapNotNull { a ->
                         // Verify against the local WAV, not a hash echoed by an analysis file.
                         runCatching { a.getString("attempt_id") to store.readAudio(a).sha256() }.getOrNull()
                     }.toMap()
                     currentCoroutineContext().ensureActive()
-                    val changed = store.importResult(id, incoming, fallback.orEmpty(), hashes)
+                    val changed = store.importResult(id, incoming, hashes)
                     if (isWithdrawal) withdrawn += changed else imported += changed
                     found++
                 } catch (e: CancellationException) {
@@ -808,14 +807,8 @@ internal class PronunciationCloud internal constructor(
                 }
             }
             currentCoroutineContext().ensureActive()
-            val replenished = if (store.snapshot().activeWords().size < POOL_SIZE) {
-                val roster = fallback ?: loadRoster()
-                currentCoroutineContext().ensureActive()
-                store.refillFromRankedRoster(roster)
-            } else 0
             val headline = if (found == 0) "暂未同步到可读分析" else "已同步 · " + imported + " 条新分析或听辨补充"
             headline + (if (withdrawn > 0) "\n已撤回 " + withdrawn + " 条原分析；录音与编号保留。" else "") +
-                (if (replenished > 0) "\n另外已补位 " + replenished + " 词" else "") +
                 if (failed.isEmpty()) "" else "\n跳过失败批次：" + failed.take(3).joinToString("；")
         }
     }
