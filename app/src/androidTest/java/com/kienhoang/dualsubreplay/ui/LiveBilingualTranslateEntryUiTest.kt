@@ -85,7 +85,7 @@ class LiveBilingualTranslateEntryUiTest {
         compose.setContent {
             DualSubTheme {
                 var translating by remember { mutableStateOf(false) }
-                AppNavigation(onPractice = {}, onTranslate = { translating = true }) { menu -> menu() }
+                AppNavigation(onSettings = {}, onPractice = {}, onTranslate = { translating = true }) { menu -> menu() }
                 if (translating) {
                     BilingualTranslateScreen(vocabulary = vocabulary, onClose = { translating = false })
                 }
