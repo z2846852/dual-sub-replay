@@ -2,7 +2,7 @@ name: Android verification
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/replay-live-verification-20261219']
     paths:
       - '.github/workflows/android.yml'
       - 'app/src/main/java/**/Core360Lesson.kt'
@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   verify:
-    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main'
+    if: github.repository == 'z2846852/dual-sub-replay' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/replay-live-verification-20261219')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -54,7 +54,7 @@ jobs:
         run: python3 tools/report_failed_tests.py app/build/test-results/ --title "Failed unit tests"
 
   emulator:
-    if: inputs.emulator && github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main'
+    if: github.repository == 'z2846852/dual-sub-replay' && (github.ref == 'refs/heads/codex/replay-live-verification-20261219' || (inputs.emulator && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -80,4 +80,5 @@ jobs:
         run: >-
           bash ./gradlew pixel2Api36DebugAndroidTest
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          -Pandroid.testInstrumentationRunnerArguments.class=com.kienhoang.dualsubreplay.ui.LiveTranslationInteractionUiTest,com.kienhoang.dualsubreplay.ui.LiveBilingualTranslateEntryUiTest
           --no-parallel --max-workers=2 --stacktrace
