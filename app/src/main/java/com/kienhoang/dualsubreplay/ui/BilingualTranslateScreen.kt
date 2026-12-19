@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +72,9 @@ import com.kienhoang.dualsubreplay.data.VocabularyRepository
 import com.kienhoang.dualsubreplay.data.savedWordId
 import com.kienhoang.dualsubreplay.translation.GoogleWebTranslator
 import com.kienhoang.dualsubreplay.translation.OnDeviceTranslator
+import com.kienhoang.dualsubreplay.translation.TRANSLATION_ENGINE_PREFERENCE
+import com.kienhoang.dualsubreplay.translation.TranslationEngine
+import com.kienhoang.dualsubreplay.translation.storedTranslationEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -113,7 +119,16 @@ internal data class BilingualWordPick(
     val language: String,
 )
 
-/** Two copies of the same translator. Each composable invocation owns its own input and results. */
+private const val QUICK_TRANSLATION_MODE_PREF = "quick_translation_mode"
+private const val LIVE_TRANSLATION_CHOICE_PREF = "live_translation_choice"
+
+private enum class QuickTranslationMode(val label: String, val testTag: String) {
+    DUAL("双实例", "translation_dual_mode"),
+    TRIPLE("一翻三", "translation_triple_mode"),
+    LIVE("中英同传", "live_translation_mode"),
+}
+
+/** Keep the older independent editors and put live dictation alongside them. */
 @Composable
 internal fun BilingualTranslateScreen(
     vocabulary: VocabularyRepository,
@@ -122,24 +137,46 @@ internal fun BilingualTranslateScreen(
     val snackbar = remember { SnackbarHostState() }
     val appContext = LocalContext.current.applicationContext
     val preferences = remember(appContext) { appContext.getSharedPreferences("dual_sub_preferences", 0) }
-    var tripleMode by rememberSaveable {
-        mutableStateOf(preferences.getBoolean("triple_translate_mode", false))
+    var modeName by rememberSaveable {
+        mutableStateOf(
+            preferences.getString(QUICK_TRANSLATION_MODE_PREF, null)
+                ?: if (preferences.getBoolean("triple_translate_mode", false)) "TRIPLE" else "DUAL",
+        )
+    }
+    val mode = QuickTranslationMode.entries.firstOrNull { it.name == modeName } ?: QuickTranslationMode.DUAL
+    val isLive = mode == QuickTranslationMode.LIVE
+    val onDevice = remember(preferences) {
+        storedTranslationEngine(preferences.getString(TRANSLATION_ENGINE_PREFERENCE, null)) ==
+            TranslationEngine.ON_DEVICE
     }
     val translationChoices = remember(appContext) { availableTranslationChoices(appContext) }
     var translator by rememberSaveable {
         mutableStateOf(preferences.getString(QUICK_TRANSLATION_CHOICE_PREF, GOOGLE_TRANSLATION_CHOICE)
             ?: GOOGLE_TRANSLATION_CHOICE)
     }
-    val chosenTranslator = translator.takeIf { wanted -> translationChoices.any { it.key == wanted } }
+    var liveTranslator by rememberSaveable {
+        mutableStateOf(preferences.getString(LIVE_TRANSLATION_CHOICE_PREF, GOOGLE_TRANSLATION_CHOICE)
+            ?: GOOGLE_TRANSLATION_CHOICE)
+    }
+    val preferredTranslator = if (isLive) liveTranslator else translator
+    val chosenTranslator = preferredTranslator.takeIf { wanted -> translationChoices.any { it.key == wanted } }
         ?: GOOGLE_TRANSLATION_CHOICE
     fun selectTranslator(picked: String) {
-        translator = picked
-        preferences.edit().putString(QUICK_TRANSLATION_CHOICE_PREF, picked).apply()
+        if (isLive) {
+            liveTranslator = picked
+            preferences.edit().putString(LIVE_TRANSLATION_CHOICE_PREF, picked).apply()
+        } else {
+            translator = picked
+            preferences.edit().putString(QUICK_TRANSLATION_CHOICE_PREF, picked).apply()
+        }
     }
     var showVoiceDemo by rememberSaveable { mutableStateOf(false) }
     val savedEditors = rememberSaveableStateHolder()
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize()) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = !isLive),
+    ) {
+        Surface(Modifier.fillMaxSize().then(if (isLive) Modifier.safeDrawingPadding() else Modifier)) {
             Scaffold(
                 topBar = {
                     Row(
@@ -147,14 +184,15 @@ internal fun BilingualTranslateScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("即时翻译", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        TextButton(
-                            onClick = {
-                                tripleMode = !tripleMode
-                                preferences.edit().putBoolean("triple_translate_mode", tripleMode).apply()
-                            },
-                            modifier = Modifier.testTag("translation_mode_toggle"),
-                        ) { Text(if (tripleMode) "一翻三 ▾" else "双实例 ▾") }
-                        TranslationChoiceMenu(translationChoices, chosenTranslator, ::selectTranslator)
+                        QuickTranslationModeMenu(mode) { selected ->
+                            modeName = selected.name
+                            preferences.edit().putString(QUICK_TRANSLATION_MODE_PREF, selected.name).apply()
+                        }
+                        if (isLive && onDevice) {
+                            Text("本机", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(8.dp))
+                        } else {
+                            TranslationChoiceMenu(translationChoices, chosenTranslator, ::selectTranslator)
+                        }
                         IconButton(onClick = onClose) {
                             Icon(Icons.Default.Close, contentDescription = "关闭翻译")
                         }
@@ -162,24 +200,30 @@ internal fun BilingualTranslateScreen(
                 },
                 snackbarHost = { SnackbarHost(snackbar) },
             ) { inner ->
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(inner)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    TextButton(onClick = { showVoiceDemo = true }) { Text("语音模块 Demo") }
-                    if (tripleMode) {
-                        savedEditors.SaveableStateProvider("triple") {
-                            TripleTranslatePane(vocabulary, snackbar, chosenTranslator, ::selectTranslator)
-                        }
-                    } else {
-                        savedEditors.SaveableStateProvider("dual") {
-                            BilingualTranslatePane(vocabulary, snackbar, chosenTranslator, ::selectTranslator)
-                            HorizontalDivider()
-                            BilingualTranslatePane(vocabulary, snackbar, chosenTranslator, ::selectTranslator)
+                if (isLive) {
+                    savedEditors.SaveableStateProvider("live") {
+                        LiveBilingualTranslatePane(
+                            choice = if (onDevice) LIVE_ON_DEVICE_CHOICE else chosenTranslator,
+                            modifier = Modifier.fillMaxSize().padding(inner).padding(horizontal = 12.dp, vertical = 4.dp),
+                        )
+                    }
+                } else {
+                    Column(
+                        Modifier.fillMaxSize().padding(inner).verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TextButton(onClick = { showVoiceDemo = true }) { Text("语音模块 Demo") }
+                        if (mode == QuickTranslationMode.TRIPLE) {
+                            savedEditors.SaveableStateProvider("triple") {
+                                TripleTranslatePane(vocabulary, snackbar, chosenTranslator, ::selectTranslator)
+                            }
+                        } else {
+                            savedEditors.SaveableStateProvider("dual") {
+                                BilingualTranslatePane(vocabulary, snackbar, chosenTranslator, ::selectTranslator)
+                                HorizontalDivider()
+                                BilingualTranslatePane(vocabulary, snackbar, chosenTranslator, ::selectTranslator)
+                            }
                         }
                     }
                 }
@@ -187,6 +231,28 @@ internal fun BilingualTranslateScreen(
         }
     }
     if (showVoiceDemo) VoiceDemoDialog { showVoiceDemo = false }
+}
+
+@Composable
+private fun QuickTranslationModeMenu(mode: QuickTranslationMode, onSelect: (QuickTranslationMode) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }, modifier = Modifier.testTag("translation_mode_toggle")) {
+            Text("${mode.label} ▾", maxLines = 1)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            QuickTranslationMode.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    modifier = Modifier.testTag(option.testTag),
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
+    }
 }
 
 /** The same reusable editor, instantiated twice without shared editor state or linked directions. */

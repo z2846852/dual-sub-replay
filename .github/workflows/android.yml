@@ -12,6 +12,11 @@ on:
       - 'app/src/main/java/**/Pronunciation*.kt'
       - 'app/src/test/java/**/Pronunciation*Test.kt'
       - 'app/src/androidTest/java/**/PronunciationDataTest.kt'
+      - 'app/src/main/java/**/BilingualTranslateScreen.kt'
+      - 'app/src/main/java/**/LiveBilingualTranslat*.kt'
+      - 'app/src/main/java/**/SelectableTranslation.kt'
+      - 'app/src/test/java/**/LiveBilingualTranslat*Test.kt'
+      - 'app/src/androidTest/java/**/Live*Translat*UiTest.kt'
   workflow_dispatch:
     inputs:
       emulator:

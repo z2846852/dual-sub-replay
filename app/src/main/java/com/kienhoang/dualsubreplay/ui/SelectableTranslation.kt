@@ -116,6 +116,7 @@ internal suspend fun translateWithChoice(
     source: String,
     target: String,
     text: String,
+    rememberOnDisk: Boolean = true,
 ): SelectedTranslation {
     if (choice == GOOGLE_TRANSLATION_CHOICE) {
         val (translated, offline) = bilingualTranslate(google, local, source, target, text)
@@ -126,8 +127,12 @@ internal suspend fun translateWithChoice(
     val settings = readAiAssistantSettings(context.getSharedPreferences(AI_SETTINGS_PREFERENCES, 0))
     val model = settings.modelFor(provider)
     val scope = "${provider.key}/$model/${settings.baseUrlFor(provider)}"
-    val cached = withContext(Dispatchers.IO) {
-        SelectedTranslationResources.cache(context).get(scope + "/" + source, target, text)
+    val cached = if (rememberOnDisk) {
+        withContext(Dispatchers.IO) {
+            SelectedTranslationResources.cache(context).get(scope + "/" + source, target, text)
+        }
+    } else {
+        null
     }
     val name = when {
         provider == AiProvider.GEMINI -> "Gemini"
@@ -169,8 +174,10 @@ internal suspend fun translateWithChoice(
     val translated = parseAiTranslationReply(reply, listOf(sentence))
         .firstOrNull()?.singleOrNull()?.trim().orEmpty()
     if (translated.isBlank()) throw AiTranslationException("AI 未返回有效译文，请重试")
-    withContext(Dispatchers.IO) {
-        SelectedTranslationResources.cache(context).put(scope + "/" + source, target, text, translated)
+    if (rememberOnDisk) {
+        withContext(Dispatchers.IO) {
+            SelectedTranslationResources.cache(context).put(scope + "/" + source, target, text, translated)
+        }
     }
     return SelectedTranslation(translated, name)
 }
