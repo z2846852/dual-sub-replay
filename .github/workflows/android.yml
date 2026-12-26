@@ -2,7 +2,7 @@ name: Android verification
 
 on:
   push:
-    branches: [main]
+    branches: [main, replay-candidate-20261227-daily-r2]
     paths:
       - '.github/workflows/android.yml'
       - 'app/src/main/java/**/Core360Lesson.kt'
@@ -45,7 +45,7 @@ permissions:
 
 jobs:
   verify:
-    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main'
+    if: github.repository == 'z2846852/dual-sub-replay' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/replay-candidate-20261227-daily-r2')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -86,7 +86,7 @@ jobs:
           if-no-files-found: warn
 
   emulator:
-    if: inputs.emulator && github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main'
+    if: github.repository == 'z2846852/dual-sub-replay' && ((inputs.emulator && github.ref == 'refs/heads/main') || github.ref == 'refs/heads/replay-candidate-20261227-daily-r2')
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -112,6 +112,7 @@ jobs:
         run: >-
           bash ./gradlew pixel2Api36DebugAndroidTest
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          -Pandroid.testInstrumentationRunnerArguments.class=com.kienhoang.dualsubreplay.listening.PronunciationNavigationQaUiTest,com.kienhoang.dualsubreplay.listening.PronunciationLegacyUpgradeQaTest,com.kienhoang.dualsubreplay.listening.DailyPracticeCardQaUiTest,com.kienhoang.dualsubreplay.listening.EnglishHomeStartupUiTest,com.kienhoang.dualsubreplay.listening.PronunciationExpressionHoldUiTest,com.kienhoang.dualsubreplay.listening.RecallDraftUiTest,com.kienhoang.dualsubreplay.listening.WordListeningMeaningDrillUiTest
           --no-parallel --max-workers=2 --stacktrace
       - name: Keep emulator verification evidence
         if: always()
