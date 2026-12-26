@@ -103,6 +103,9 @@ internal class PronunciationVoiceGate(private val rate: Int = SAMPLE_RATE) {
 }
 
 internal fun JSONObject.withheld() = optBoolean("withheld")
+// A frozen batch may already exist remotely, even when the local upload is incomplete.
+internal fun JSONObject.isExpressionDraft(): Boolean =
+    optString("batch_id").isBlank() && optJSONObject("result") == null
 private const val REMOTE_ROOT = "data/pronunciation"
 private const val EXPRESSION_REMOTE_ROOT = "data/expression-pronunciation"
 private const val DEFAULT_WITHDRAWAL_REASON = "此前分析已撤回，必须重新听辨原始录音。"
@@ -234,6 +237,7 @@ internal class PronunciationStore private constructor(
                 it.put("manual_archive_v1", true)
                 save(it)
             }
+            if (expressionMode && normalizeExpressionDrafts(it)) save(it)
             if (!expressionMode && it.optInt("pool_capacity") != POOL_SIZE) {
                 // Keep migration candidates queued; reopening a cleared pool must not assign IDs.
                 val known = it.words().mapTo(HashSet()) { word -> word.wordText().lowercase(Locale.ROOT) }
@@ -252,6 +256,21 @@ internal class PronunciationStore private constructor(
                 else refill(it)
                 save(it)
             }
+    }
+
+    // Upgrade from 3.0.244 without deleting older local recordings: only the newest
+    // unfrozen draft per expression remains eligible for upload. The old drafts can
+    // still be reviewed and explicitly deleted via history.
+    private fun normalizeExpressionDrafts(root: JSONObject): Boolean {
+        var changed = false
+        for (prompt in root.words()) {
+            val drafts = prompt.attempts().filter { it.isExpressionDraft() && !it.withheld() }
+            for (older in drafts.dropLast(1)) {
+                older.put("withheld", true).put("superseded_draft", true)
+                changed = true
+            }
+        }
+        return changed
     }
 
     private val revision = MutableStateFlow(0L)
@@ -310,6 +329,11 @@ internal class PronunciationStore private constructor(
         val word = state.words().firstOrNull { it.wordId() == id } ?: error("词条不存在")
         require(word.completed() == retest) { "此词状态已变化，请重新选择" }
         require(retest || !word.deferred()) { "请先把词放回练习" }
+        // Word attempts retain their original append-only behavior. Expression drafts
+        // can be replaced only after a new valid WAV and metadata have been saved.
+        val replaced = if (expressionMode) word.attempts()
+            .filter { it.isExpressionDraft() && !it.withheld() }
+            .mapTo(HashSet()) { it.getString("attempt_id") } else emptySet()
         val attemptId = UUID.randomUUID().toString()
         val audio = AtomicFile(audioFile(attemptId))
         val stream = audio.startWrite()
@@ -322,7 +346,11 @@ internal class PronunciationStore private constructor(
         }
         try {
             change { root ->
-                root.words().first { it.wordId() == id }.getJSONArray("attempts")
+                val entry = root.words().first { it.wordId() == id }
+                if (replaced.isNotEmpty()) {
+                    entry.put("attempts", JSONArray(entry.attempts().filterNot { it.getString("attempt_id") in replaced }))
+                }
+                entry.getJSONArray("attempts")
                     .put(JSONObject().put("attempt_id", attemptId)
                         .put("transcript", transcript.trim().take(500))
                         .put("reference_played", referencePlayed)
@@ -334,6 +362,21 @@ internal class PronunciationStore private constructor(
             audio.delete()
             throw e
         }
+        // State is already durable; a failed re-record cannot delete the previous draft.
+        replaced.forEach { oldId -> runCatching { AtomicFile(audioFile(oldId)).delete() } }
+    }
+
+    @Synchronized fun deleteExpressionDraft(attemptId: String): Boolean {
+        require(expressionMode) { "只能删除未上传的表达草稿" }
+        val (prompt, attempt) = state.allAttempts().firstOrNull { (_, a) -> a.getString("attempt_id") == attemptId }
+            ?: error("录音不存在")
+        require(attempt.isExpressionDraft()) { "已入上传批次的原音不可删除" }
+        change { root ->
+            val entry = root.words().first { it.wordId() == prompt.wordId() }
+            entry.put("attempts", JSONArray(entry.attempts().filterNot { it.getString("attempt_id") == attemptId }))
+        }
+        val file = audioFile(attemptId)
+        return runCatching { AtomicFile(file).delete(); !file.exists() }.getOrDefault(false)
     }
 
     // Membership is an explicit, atomic user action, not a consequence of AI grades.

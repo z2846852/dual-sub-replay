@@ -358,15 +358,15 @@ class PronunciationDataTest {
         assertEquals(listOf("E000001", "E000002"), store.snapshot().words().map { it.expressionId() })
         assertEquals(listOf("sentence", "phrase"), store.snapshot().words().map { it.expressionType() })
         store.addAttempt(1, "", false, syntheticWav(), false)
-        store.addAttempt(1, "", true, syntheticWav(), false)
         val attempts = store.snapshot().allAttempts().map { it.second }
         val id = attempts.first().getString("attempt_id")
         git.written[packPath] = pack.replace("Synthetic test sentence.", "Changed identity.").toByteArray()
         assertTrue(runCatching { cloud.syncExpressionCatalog(store) }.isFailure)
         git.written[packPath] = pack.toByteArray()
         assertEquals(0, cloud.syncExpressionCatalog(store))
-        assertEquals(2, store.snapshot().words().first().attempts().size)
+        assertEquals(1, store.snapshot().words().first().attempts().size)
         assertTrue(cloud.upload(store, setOf(id)) {}.contains("已验证上传 1 条"))
+        store.addAttempt(1, "", true, syntheticWav(), false)
         val files = git.written.keys.filter { it.contains("/submissions/") }
         assertEquals(2, files.size)
         assertTrue(files.all { it.startsWith("/contents/data/expression-pronunciation/") })
@@ -396,6 +396,34 @@ class PronunciationDataTest {
         assertTrue(history.last().optBoolean("reference_played"))
         assertArrayEquals(syntheticWav(), restored.readAudio(history.first()))
         assertEquals(originalWordState, words.snapshot().toString())
+    }
+
+    @Test fun expressionRerecordReplacesOnlyUnfrozenDraftAndDeleteNeverTouchesFrozen() {
+        val dir = tmp.newFolder()
+        val store = PronunciationStore.isolatedExpressions(dir)
+        store.mergeExpressions(listOf(ExpressionPrompt("E000001", "sentence", "Synthetic sentence.")))
+        fun ids() = store.snapshot().allAttempts().map { it.second.getString("attempt_id") }
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val first = ids().single()
+        assertTrue(runCatching { store.addAttempt(1, "", true, byteArrayOf(), false) }.isFailure)
+        assertEquals(listOf(first), ids())
+        assertTrue(store.audioFile(first).exists())
+        store.addAttempt(1, "", true, syntheticWav(), false)
+        val replacement = ids().single()
+        assertNotEquals(first, replacement)
+        assertFalse(store.audioFile(first).exists())
+        assertTrue(store.audioFile(replacement).exists())
+        assertEquals(1, store.prepareBatches(setOf(replacement)).size)
+        assertTrue(runCatching { store.deleteExpressionDraft(replacement) }.isFailure)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val draft = ids().last()
+        assertEquals(listOf(replacement, draft), ids())
+        assertTrue(store.deleteExpressionDraft(draft))
+        assertFalse(store.audioFile(draft).exists())
+        assertEquals(listOf(replacement), ids())
+        assertTrue(store.audioFile(replacement).exists())
+        assertEquals(listOf(replacement), PronunciationStore.isolatedExpressions(dir)
+            .snapshot().allAttempts().map { it.second.getString("attempt_id") })
     }
 
     @Test fun bothAnalysisButtonsKeepVacanciesEvenWithCandidatesOrMissingResults() = kotlinx.coroutines.runBlocking {
