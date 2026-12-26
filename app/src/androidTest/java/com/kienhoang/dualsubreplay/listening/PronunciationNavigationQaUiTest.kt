@@ -6,7 +6,10 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kienhoang.dualsubreplay.ui.saveUiEvidence
+import com.kienhoang.dualsubreplay.ui.closeSystemDialogs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -14,6 +17,8 @@ import org.junit.rules.TemporaryFolder
 /** Real shared word/expression entry point with isolated synthetic stores only. */
 class PronunciationNavigationQaUiTest {
     @get:Rule val compose = createComposeRule()
+
+    @Before fun dismissKnownEmulatorSystemDialog() = closeSystemDialogs()
     @get:Rule val temp = TemporaryFolder()
 
     @Test fun focusOverviewAndCrossTypeReturnKeepStableIdsAndDoNotAwardPractice() {
@@ -53,30 +58,41 @@ class PronunciationNavigationQaUiTest {
             compose.onNodeWithTag(holdTag).assertIsDisplayed()
             compose.onNodeWithTag("pronunciation_overview").assertDoesNotExist()
         }
+        fun snapshot(name: String, contentTag: String) {
+            // The managed emulator can display an OS System UI ANR modal while the app
+            // remains functional. Capture both actual window and rendered app content.
+            closeSystemDialogs()
+            compose.waitForIdle()
+            saveUiEvidence(name)
+            saveUiEvidence(name + "-content", compose.onNodeWithTag(contentTag).captureToImage())
+        }
         fun openOverview() {
             compose.onNodeWithTag("pronunciation_open_overview").performClick()
             waitTag("pronunciation_overview")
         }
 
         focus("1", "driver", "pronunciation_record_hold")
-        saveUiEvidence("replay-pronunciation-focus-word")
+        snapshot("replay-pronunciation-focus-word", "pronunciation_focus")
         openOverview()
         waitTag("pronunciation_overview_1")
         compose.onNodeWithTag("pronunciation_overview_1").assertIsDisplayed()
-        saveUiEvidence("replay-pronunciation-overview-words")
+        snapshot("replay-pronunciation-overview-words", "pronunciation_overview")
         compose.onNodeWithText("到表达").performClick()
         waitTag("pronunciation_overview_E1")
         compose.onNodeWithTag("pronunciation_overview_E1").assertIsDisplayed()
-        saveUiEvidence("replay-pronunciation-overview-expressions")
+        val shortRow = compose.onNodeWithTag("pronunciation_overview_E1").fetchSemanticsNode().boundsInRoot.height
+        val longRow = compose.onNodeWithTag("pronunciation_overview_E2").fetchSemanticsNode().boundsInRoot.height
+        assertTrue("Long preview must not consume the whole overview: $longRow vs $shortRow", longRow <= shortRow * 1.8f)
+        snapshot("replay-pronunciation-overview-expressions", "pronunciation_overview")
         compose.onNodeWithTag("pronunciation_overview_E1").performClick()
         focus("E1", short, "expression_record_hold")
         val firstBounds = compose.onNodeWithTag("expression_record_hold").fetchSemanticsNode().boundsInRoot
-        saveUiEvidence("replay-pronunciation-focus-expression")
+        snapshot("replay-pronunciation-focus-expression", "pronunciation_focus")
         compose.onNodeWithText("下一条").performClick()
         focus("E2", long, "expression_record_hold")
         val longBounds = compose.onNodeWithTag("expression_record_hold").fetchSemanticsNode().boundsInRoot
         assertEquals("Short and long sentence must share the same anchored controls", firstBounds, longBounds)
-        saveUiEvidence("replay-pronunciation-focus-long")
+        snapshot("replay-pronunciation-focus-long", "pronunciation_focus")
         openOverview()
         compose.onNodeWithTag("pronunciation_overview_close").performClick()
         focus("E2", long, "expression_record_hold")

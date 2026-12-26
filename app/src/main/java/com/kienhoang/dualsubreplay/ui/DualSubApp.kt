@@ -4,6 +4,7 @@ import com.kienhoang.dualsubreplay.listening.ReplayFeature
 import com.kienhoang.dualsubreplay.listening.ReplayFeatureUsage
 import com.kienhoang.dualsubreplay.listening.ReplayFeatureUsageDialog
 import android.content.res.Configuration
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -216,7 +217,7 @@ fun DualSubApp(
         crashChecked = true
     }
     val webController = rememberYouTubeWebController()
-    val activity = LocalContext.current as? android.app.Activity
+    val activity = LocalActivity.current
     val latestVideoParent by rememberUpdatedState(videoOpened)
     val latestTv by rememberUpdatedState(isTv)
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle

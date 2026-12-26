@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.kienhoang.dualsubreplay.data.LastCrashReport
@@ -26,7 +27,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun CrashHistoryDialog(onDismiss: () -> Unit, onGoHome: (() -> Unit)? = null) {
     val context = LocalContext.current
-    val chinese = context.resources.configuration.locales[0].language == "zh"
+    val chinese = LocalConfiguration.current.locales[0].language == "zh"
     val title = if (chinese) "上次闪退日志" else "Last crash log"
     val report by produceState<LastCrashReport?>(null, context) {
         value = withContext(Dispatchers.IO) { ReplayCrashLog.read(context, includeAnrTrace = true) }

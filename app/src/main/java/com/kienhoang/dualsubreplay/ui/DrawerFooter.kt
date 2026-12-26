@@ -9,6 +9,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -68,7 +69,7 @@ internal fun DrawerFooter(showUpdate: Boolean = true, beforeOpen: suspend () -> 
         },
         modifier = Modifier.padding(start = 4.dp).testTag("last_crash_log"),
     ) {
-        FooterLinkText(if (context.resources.configuration.locales[0].language == "zh") "上次闪退日志" else "Last crash log")
+        FooterLinkText(if (LocalConfiguration.current.locales[0].language == "zh") "上次闪退日志" else "Last crash log")
     }
     if (showCrashHistory) CrashHistoryDialog(onDismiss = { showCrashHistory = false })
     Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -303,7 +304,8 @@ internal fun PronunciationOverviewDialog(
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(row.key.label, Modifier.widthIn(min = 48.dp), style = MaterialTheme.typography.labelLarge)
                             Column(Modifier.weight(1f)) {
-                                Text(row.text, style = MaterialTheme.typography.bodyMedium)
+                                Text(row.text, style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 if (row.membership.isNotBlank()) Text(row.membership, style = MaterialTheme.typography.labelSmall)
                             }
                             PronunciationBadge(row.stage, row.score)

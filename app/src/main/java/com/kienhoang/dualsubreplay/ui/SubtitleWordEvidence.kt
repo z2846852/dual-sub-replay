@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,7 +37,7 @@ internal fun SubtitleWordEvidence(
     val word = knownWordKey(selection.token) ?: return
     val surface = knownWordKey(selection.token.text) ?: word
     val context = LocalContext.current.applicationContext
-    val chinese = LocalContext.current.resources.configuration.locales[0].language == "zh"
+    val chinese = LocalConfiguration.current.locales[0].language == "zh"
     val repository = remember(context) { KnownWordsRepository.get(context) }
     val knownState = remember(repository) { repository.words("en") }
     val seenState = remember(repository) { repository.seen("en") }

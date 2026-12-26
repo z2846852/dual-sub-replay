@@ -15,6 +15,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
+import androidx.annotation.RequiresApi
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineRecognizer
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
@@ -108,8 +109,16 @@ object VoiceModule {
     }
 
     /** Android 13+ audio injection. Service implementations may ignore the supplied PCM. */
-    suspend fun system(context: Context, clip: Clip, offline: Boolean): String = withContext(Dispatchers.Main) {
-        check(Build.VERSION.SDK_INT >= 33) { "同录音对比要求 Android 13+" }
+    suspend fun system(context: Context, clip: Clip, offline: Boolean): String {
+        // Replay host compatibility: keep the true SDK gate outside asynchronous callbacks.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            throw IllegalStateException("同录音对比要求 Android 13+")
+        }
+        return systemApi33(context, clip, offline)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    private suspend fun systemApi33(context: Context, clip: Clip, offline: Boolean): String = withContext(Dispatchers.Main) {
         check(if (offline) SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
             else SpeechRecognizer.isRecognitionAvailable(context)) { "系统未提供该识别服务" }
         val raw = withContext(Dispatchers.IO) {

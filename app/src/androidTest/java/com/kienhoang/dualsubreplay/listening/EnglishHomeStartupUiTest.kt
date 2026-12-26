@@ -4,12 +4,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.kienhoang.dualsubreplay.ui.saveUiEvidence
+import com.kienhoang.dualsubreplay.ui.closeSystemDialogs
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
 class EnglishHomeStartupUiTest {
     @get:Rule val compose = createComposeRule()
+
+    @Before fun dismissKnownEmulatorSystemDialog() = closeSystemDialogs()
 
     @Test fun rootShortcutsAreAvailableWithoutLoadedStore() {
         var video = 0
@@ -37,6 +41,8 @@ class EnglishHomeStartupUiTest {
         compose.onNodeWithTag("home_core360_lesson").assertIsDisplayed().performClick()
         compose.onNodeWithTag("pronunciation_pool_open").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, core); assertEquals(1, pron) }
+        closeSystemDialogs()
+        compose.waitForIdle()
         saveUiEvidence("replay-home-unloaded")
 
         // YouTube and dictionary retain discoverable shortcuts, without competing

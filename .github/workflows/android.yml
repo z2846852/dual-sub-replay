@@ -67,6 +67,23 @@ jobs:
       - name: Show failing tests
         if: failure()
         run: python3 tools/report_failed_tests.py app/build/test-results/ --title "Failed unit tests"
+      - name: Show all lint errors (not just the first)
+        if: failure()
+        run: |
+          if [[ -d app/build ]]; then
+            report="$(find app/build -type f -name 'lint-results-debug.txt' -print -quit)"
+            if [[ -n "$report" ]]; then grep -E '^.*: [[:digit:]]*: Error:|^.*:[[:digit:]]+: Error:' "$report" || true; fi
+          fi
+      - name: Keep Android lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-android-lint-report
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/intermediates/lint_intermediate_text_report/
+          retention-days: 7
+          if-no-files-found: warn
 
   emulator:
     if: inputs.emulator && github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main'

@@ -134,13 +134,13 @@ internal fun AppUpdateDialogHost(channel: UpdateChannel = AppUpdater.channel(Loc
     val state by AppUpdater.state.collectAsState()
     val oneTap by AppUpdater.oneTapFlow.collectAsState()
     if (oneTap) {
-        LaunchedEffect(state) {
-            val notice =
-                when (val current = state) {
-                    UpdateState.UpToDate -> context.getString(R.string.updates_up_to_date, BuildConfig.VERSION_NAME)
-                    is UpdateState.Failed -> context.getString(current.problem.messageRes)
-                    else -> null
-                }
+        val notice =
+            when (val current = state) {
+                UpdateState.UpToDate -> stringResource(R.string.updates_up_to_date, BuildConfig.VERSION_NAME)
+                is UpdateState.Failed -> stringResource(current.problem.messageRes)
+                else -> null
+            }
+        LaunchedEffect(state, notice) {
             if (notice != null) {
                 Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
                 AppUpdater.hideDialog()
