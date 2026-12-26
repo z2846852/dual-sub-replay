@@ -338,6 +338,66 @@ class PronunciationDataTest {
         assertEquals(2, git.calls.count { (method, _) -> method == "PUT" })
     }
 
+
+    @Test fun expressionCatalogAndRawTransportStaySeparateFromWordIds() = kotlinx.coroutines.runBlocking {
+        val dir = tmp.newFolder()
+        val store = PronunciationStore.isolatedExpressions(dir)
+        val words = PronunciationStore.isolated(tmp.newFolder(), core)
+        val originalWordState = words.snapshot().toString()
+        val git = FakeGitHub()
+        val cloud = PronunciationCloud({ "test-token" }, git::open)
+        git.written["/contents/content/expression-id-registry.json"] =
+            """{"schema_version":1,"prefix":"E","digits":6,"next_number":3,"allocations":[{"first":"E000001","last":"E000001","count":1,"pack_id":"synthetic","path":"content/drills/synthetic.json","expression_type":"sentence"},{"first":"E000002","last":"E000002","count":1,"pack_id":"synthetic","path":"content/drills/synthetic.json","expression_type":"phrase"}]}""".toByteArray()
+        git.written["/contents/content/manifest.json"] =
+            """{"schema_version":1,"packs":[{"id":"synthetic","path":"content/drills/synthetic.json"}]}""".toByteArray()
+        val packPath = "/contents/content/drills/synthetic.json"
+        val pack = """{"schema_version":1,"id":"synthetic","lines":[{"id":"E000001","expression_type":"sentence","text_en":"Synthetic test sentence.","target_word_ids":[1]},{"id":"E000002","expression_type":"phrase","text_en":"test phrase"}]}"""
+        git.written[packPath] = pack.toByteArray()
+        assertEquals(2, cloud.syncExpressionCatalog(store))
+        assertEquals(0, cloud.syncExpressionCatalog(store))
+        assertEquals(listOf("E000001", "E000002"), store.snapshot().words().map { it.expressionId() })
+        assertEquals(listOf("sentence", "phrase"), store.snapshot().words().map { it.expressionType() })
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        store.addAttempt(1, "", true, syntheticWav(), false)
+        val attempts = store.snapshot().allAttempts().map { it.second }
+        val id = attempts.first().getString("attempt_id")
+        git.written[packPath] = pack.replace("Synthetic test sentence.", "Changed identity.").toByteArray()
+        assertTrue(runCatching { cloud.syncExpressionCatalog(store) }.isFailure)
+        git.written[packPath] = pack.toByteArray()
+        assertEquals(0, cloud.syncExpressionCatalog(store))
+        assertEquals(2, store.snapshot().words().first().attempts().size)
+        assertTrue(cloud.upload(store, setOf(id)) {}.contains("已验证上传 1 条"))
+        val files = git.written.keys.filter { it.contains("/submissions/") }
+        assertEquals(2, files.size)
+        assertTrue(files.all { it.startsWith("/contents/data/expression-pronunciation/") })
+        val manifest = JSONObject(git.written.getValue(files.last()).toString(Charsets.UTF_8))
+        val batch = manifest.getString("batch_id")
+        val entry = manifest.getJSONArray("attempts").getJSONObject(0)
+        assertEquals("E000001", entry.getString("expression_id"))
+        assertEquals("sentence", entry.getString("expression_type"))
+        assertEquals("Synthetic test sentence.", entry.getString("text_en"))
+        assertEquals(1, entry.getJSONArray("target_word_ids").getInt(0))
+        assertFalse(entry.has("word_id"))
+        assertEquals(hash(syntheticWav()), entry.getString("audio_sha256"))
+        val grade = JSONObject(entry.toString()).put("status", "green").put("score", 91)
+            .put("audio_reviewed", true).put("evidence", "synthetic test proof")
+            .put("heard_text", "Synthetic test sentence.")
+            .put("subscores", JSONObject().put("target_words", 90).put("intelligibility", 93).put("fluency", 89))
+        val resultPath = "/contents/data/expression-pronunciation/results/" + batch + ".json"
+        git.written[resultPath] = result(batch, grade).toString().toByteArray()
+        assertTrue(cloud.pull(store).contains("1 条新分析"))
+        assertTrue(cloud.pull(store).contains("0 条新分析"))
+        val restored = PronunciationStore.isolatedExpressions(dir)
+        val history = restored.snapshot().words().first().attempts()
+        assertEquals(2, history.size)
+        assertEquals(91, history.first().getJSONObject("result").numericPronunciationScore())
+        assertEquals(89, history.first().getJSONObject("result").getJSONObject("subscores").getInt("fluency"))
+        assertTrue(history.last().optJSONObject("result") == null)
+        assertTrue(history.last().optBoolean("reference_played"))
+        assertArrayEquals(syntheticWav(), restored.readAudio(history.first()))
+        assertEquals(originalWordState, words.snapshot().toString())
+    }
+
     @Test fun bothAnalysisButtonsKeepVacanciesEvenWithCandidatesOrMissingResults() = kotlinx.coroutines.runBlocking {
         for (targeted in listOf(false, true)) {
             val dir = tmp.newFolder()

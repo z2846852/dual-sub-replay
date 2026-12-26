@@ -68,12 +68,14 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
-/** Real 16 kHz mono PCM, not speech-to-text. Record at most eight seconds per word. */
+/** Real 16 kHz mono PCM, not speech-to-text. Word mode retains its original cap. */
 @Suppress("MissingPermission")
-private suspend fun recordPronunciation(
+internal suspend fun recordPronunciation(
     stop: AtomicBoolean,
+    maxSeconds: Int = WORD_RECORD_SECONDS,
     onLevel: (Float) -> Unit,
 ): ByteArray = withContext(Dispatchers.IO) {
+    require(maxSeconds in WORD_RECORD_SECONDS..EXPRESSION_RECORD_SECONDS)
     val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
     require(minimum > 0) { "设备不支持录音格式" }
     val recorder = AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE,
@@ -86,9 +88,9 @@ private suspend fun recordPronunciation(
         check(recorder.state == AudioRecord.STATE_INITIALIZED) { "无法初始化麦克风" }
         recorder.startRecording()
         check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "麦克风未开始录音" }
-        while (!stop.get() && total < SAMPLE_RATE * 8) {
+        while (!stop.get() && total < SAMPLE_RATE * maxSeconds) {
             currentCoroutineContext().ensureActive()
-            val count = recorder.read(samples, 0, minOf(samples.size, SAMPLE_RATE * 8 - total))
+            val count = recorder.read(samples, 0, minOf(samples.size, SAMPLE_RATE * maxSeconds - total))
             check(count > 0) { "录音读取失败 " + count }
             val bytes = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
             var square = 0.0
@@ -120,7 +122,7 @@ private suspend fun recordPronunciation(
 
 /** Keep the pointer handler stable while waveform and recording state recompose. */
 @Composable
-private fun HoldPronunciationButton(
+internal fun HoldPronunciationButton(
     enabled: Boolean, recording: Boolean, label: String,
     onStart: () -> AtomicBoolean?, onCancel: (AtomicBoolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -168,6 +170,7 @@ private enum class PronunciationTab(val label: String) {
 @Composable
 internal fun PronunciationPoolDialog(onClose: () -> Unit) {
     val context = LocalContext.current.applicationContext
+    var expressionMode by remember { mutableStateOf(false) }
     var store by remember { mutableStateOf<PronunciationStore?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
     LaunchedEffect(context) {
@@ -176,14 +179,15 @@ internal fun PronunciationPoolDialog(onClose: () -> Unit) {
         catch (_: Exception) { loadFailed = true }
     }
     val opened = store
-    if (opened != null) PronunciationPoolScreen(opened, onClose)
+    if (expressionMode) ExpressionPronunciationDialog(onBackToWords = { expressionMode = false }, onClose = onClose)
+    else if (opened != null) PronunciationPoolScreen(opened, onClose, onExpressions = { expressionMode = true })
     else AlertDialog(onDismissRequest = onClose, title = { Text(if (loadFailed) "发音记录读取失败" else "正在读取发音记录") },
         text = { Text(if (loadFailed) "本地文件保留，未重置。" else "录音和编号不会改变。") },
         confirmButton = { TextButton(onClick = onClose) { Text("返回") } })
 }
 
 @Composable
-private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Unit) {
+private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Unit, onExpressions: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val focus = LocalFocusManager.current
@@ -583,6 +587,14 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                     TextButton(onClick = {
                         if (busy) exchangeJob?.cancel() else onClose()
                     }, enabled = !recording && (!busy || exchangeJob != null)) { Text(if (busy) "停止" else "返回") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(selected = true, enabled = !busy && !recording, onClick = {}, label = { Text("单词") })
+                    FilterChip(selected = false, enabled = !busy && !recording, onClick = {
+                        stopPlayback()
+                        onExpressions()
+                    }, label = { Text("句子 / 短语") })
                 }
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)
                     .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)).padding(3.dp)) {

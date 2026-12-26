@@ -35,7 +35,10 @@ internal const val SAMPLE_RATE = 16000
 private const val CHUNK_SIZE = 10
 private const val LEGACY_CHUNK_SIZE = 20
 private const val MAX_BATCH_SIZE = 80
-private const val MAX_AUDIO_BYTES = 44 + SAMPLE_RATE * 8 * 2
+internal const val WORD_RECORD_SECONDS = 8
+internal const val EXPRESSION_RECORD_SECONDS = 20
+private const val EXPRESSION_CHUNK_SIZE = 3
+private fun maxPronunciationAudioBytes(seconds: Int) = 44 + SAMPLE_RATE * seconds * 2
 private const val MAX_JSON_BYTES = 3 * 1024 * 1024
 private const val MAX_ZIP_BYTES = 6 * 1024 * 1024
 private val pronunciationExchange = Mutex()
@@ -45,8 +48,11 @@ internal const val PRONUNCIATION_RETEST_AFTER_MILLIS = 3L * 24 * 60 * 60 * 1000
 internal fun heardRecentReference(now: Long, at: Long): Boolean =
     at > 0 && now - at in 0..REFERENCE_WINDOW_MILLIS
 
-internal fun validPronunciationWav(bytes: ByteArray): Boolean {
-    if (bytes.size !in 46..MAX_AUDIO_BYTES || bytes.size % 2 != 0) return false
+internal fun validPronunciationWav(bytes: ByteArray): Boolean = validPronunciationWav(bytes, WORD_RECORD_SECONDS)
+
+internal fun validPronunciationWav(bytes: ByteArray, maxSeconds: Int): Boolean {
+    require(maxSeconds in WORD_RECORD_SECONDS..EXPRESSION_RECORD_SECONDS)
+    if (bytes.size !in 46..maxPronunciationAudioBytes(maxSeconds) || bytes.size % 2 != 0) return false
     val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     fun ascii(at: Int, text: String) = text.indices.all { i -> bytes[at + i].toInt() == text[i].code }
     return ascii(0, "RIFF") && header.getInt(4) == bytes.size - 8 && ascii(8, "WAVEfmt ") &&
@@ -98,7 +104,7 @@ internal class PronunciationVoiceGate(private val rate: Int = SAMPLE_RATE) {
 
 internal fun JSONObject.withheld() = optBoolean("withheld")
 private const val REMOTE_ROOT = "data/pronunciation"
-private const val WITHDRAWALS_PATH = REMOTE_ROOT + "/review-withdrawals.json"
+private const val EXPRESSION_REMOTE_ROOT = "data/expression-pronunciation"
 private const val DEFAULT_WITHDRAWAL_REASON = "此前分析已撤回，必须重新听辨原始录音。"
 private val pronunciationDigest = Regex("[a-f0-9]{64}")
 internal fun JSONArray.rows(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
@@ -133,6 +139,35 @@ internal fun JSONObject.numericPronunciationScore(): Int? {
 internal fun JSONObject.wordScore() = latest()?.optJSONObject("result")?.numericPronunciationScore()
 internal fun JSONObject.wordId() = getInt("word_id")
 internal fun JSONObject.wordText() = getString("word")
+internal fun JSONObject.expressionId() = getString("expression_id")
+internal fun JSONObject.expressionType() = getString("expression_type")
+
+internal fun expressionNumber(id: String): Int {
+    require(id.matches(Regex("E[0-9]{6}"))) { "表达编号无效" }
+    return id.substring(1).toInt().also { require(it > 0) { "表达编号无效" } }
+}
+
+internal data class ExpressionPrompt(
+    val id: String, val type: String, val text: String, val targetWordIds: List<Int> = emptyList(),
+) {
+    val number: Int get() = expressionNumber(id)
+    init {
+        expressionNumber(id)
+        require(type in setOf("sentence", "phrase") && text.isNotBlank() && text.length <= 1000) { "表达题目格式无效" }
+        require(targetWordIds.all { it > 0 } && targetWordIds.distinct().size == targetWordIds.size) { "目标词编号无效" }
+    }
+}
+
+internal val expressionScoreKeys = listOf("target_words", "intelligibility", "fluency")
+internal fun expressionSubscores(item: JSONObject): JSONObject {
+    val source = item.optJSONObject("subscores") ?: return JSONObject()
+    return JSONObject().also { out ->
+        for (key in expressionScoreKeys) {
+            val score = (source.opt(key) as? Number)?.toDouble() ?: continue
+            if (score.isFinite() && score in 0.0..100.0 && score % 1.0 == 0.0) out.put(key, score.toInt())
+        }
+    }
+}
 internal fun JSONObject.batches() = getJSONArray("batches").rows()
 internal fun JSONObject.allAttempts() = words().flatMap { word ->
     word.attempts().map { attempt -> word to attempt }
@@ -149,24 +184,47 @@ internal fun JSONObject.attemptStatus(attempt: JSONObject?): String {
 }
 
 /** Separate from the existing vocabulary scores; all attempt IDs and word IDs are immutable. */
-internal class PronunciationStore private constructor(private val dir: File, rosterWords: List<String>) {
+internal class PronunciationStore private constructor(
+    private val dir: File, rosterWords: List<String>, val expressionMode: Boolean = false,
+) {
+    val remoteRoot: String get() = if (expressionMode) EXPRESSION_REMOTE_ROOT else REMOTE_ROOT
+    private val recordSeconds = if (expressionMode) EXPRESSION_RECORD_SECONDS else WORD_RECORD_SECONDS
+    val audioByteLimit: Int get() = maxPronunciationAudioBytes(recordSeconds)
+    val chunkSize: Int get() = if (expressionMode) EXPRESSION_CHUNK_SIZE else CHUNK_SIZE
+
+    fun identity(item: JSONObject): JSONObject = if (expressionMode) {
+        JSONObject().put("expression_id", item.expressionId()).put("expression_type", item.expressionType())
+            .put("text_en", item.wordText())
+    } else JSONObject().put("word_id", item.wordId()).put("word", item.wordText())
+
+    fun matchesIdentity(word: JSONObject, item: JSONObject): Boolean =
+        if (expressionMode) word.expressionId() == item.getString("expression_id") &&
+            word.expressionType() == item.getString("expression_type") && word.wordText() == item.getString("text_en")
+        else word.wordId() == item.getInt("word_id") && word.wordText() == item.getString("word")
     init { check(dir.exists() || dir.mkdirs()) { "无法创建录音目录" } }
     private val stateFile = AtomicFile(File(dir, "state.json"))
     companion object {
         private var instance: PronunciationStore? = null
+        private var expressionInstance: PronunciationStore? = null
 
         @Synchronized fun open(context: Context): PronunciationStore =
             instance ?: PronunciationStore(File(context.noBackupFilesDir, "pronunciation-v1"), core360Roster()).also { instance = it }
 
+        @Synchronized fun openExpressions(context: Context): PronunciationStore =
+            expressionInstance ?: PronunciationStore(File(context.noBackupFilesDir, "expression-pronunciation-v1"), emptyList(), true)
+                .also { expressionInstance = it }
+
         internal fun isolated(dir: File, rosterWords: List<String>): PronunciationStore = PronunciationStore(dir, rosterWords)
+        internal fun isolatedExpressions(dir: File): PronunciationStore = PronunciationStore(dir, emptyList(), true)
     }
-    private val roster = (listOf("driver", "Java") + rosterWords).distinctBy { it.lowercase(Locale.ROOT) }
+    private val roster = if (expressionMode) emptyList() else (listOf("driver", "Java") + rosterWords).distinctBy { it.lowercase(Locale.ROOT) }
     private var state = if (stateFile.baseFile.exists() || File(dir, "state.json.bak").exists()) {
         JSONObject(stateFile.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }).also {
             require(it.getInt("schema_version") == 1) { "不支持的发音记录版本" }
             it.words(); it.batches(); it.getJSONArray("candidates")
+            require(it.optBoolean("expression_mode") == expressionMode) { "录音库类型不匹配" }
             // Preserve old completed words once; subsequent AI results never change membership.
-            if (!it.optBoolean("manual_archive_v1")) {
+            if (!expressionMode && !it.optBoolean("manual_archive_v1")) {
                 it.words().forEach { word ->
                     if (word.outcome() == "green") {
                         word.put("completed", true)
@@ -176,7 +234,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 it.put("manual_archive_v1", true)
                 save(it)
             }
-            if (it.optInt("pool_capacity") != POOL_SIZE) {
+            if (!expressionMode && it.optInt("pool_capacity") != POOL_SIZE) {
                 // Keep migration candidates queued; reopening a cleared pool must not assign IDs.
                 val known = it.words().mapTo(HashSet()) { word -> word.wordText().lowercase(Locale.ROOT) }
                 val old = it.getJSONArray("candidates").strings()
@@ -189,7 +247,11 @@ internal class PronunciationStore private constructor(private val dir: File, ros
         JSONObject().put("schema_version", 1).put("next_word_id", 1).put("pool_capacity", POOL_SIZE)
             .put("manual_archive_v1", true)
             .put("words", JSONArray()).put("batches", JSONArray()).put("candidates", JSONArray(roster))
-            .also { refill(it); save(it) }
+            .also {
+                if (expressionMode) it.put("expression_mode", true)
+                else refill(it)
+                save(it)
+            }
     }
 
     private val revision = MutableStateFlow(0L)
@@ -220,8 +282,31 @@ internal class PronunciationStore private constructor(private val dir: File, ros
         revision.value++
     }
 
+    // Catalog merges only add immutable IDs; removed/retired remote rows never erase local recordings.
+    @Synchronized fun mergeExpressions(prompts: List<ExpressionPrompt>): Int {
+        require(expressionMode)
+        require(prompts.map { it.id }.distinct().size == prompts.size) { "表达编号重复" }
+        val known = state.words().associateBy { it.wordId() }
+        for (prompt in prompts) {
+            known[prompt.number]?.let { existing ->
+                require(existing.expressionId() == prompt.id && existing.expressionType() == prompt.type &&
+                    existing.wordText() == prompt.text) { "表达编号内容冲突，保留本地记录：" + prompt.id }
+            }
+        }
+        val additions = prompts.filter { it.number !in known }
+        if (additions.isEmpty()) return 0
+        change { root ->
+            for (prompt in additions.sortedBy { it.number }) {
+                root.getJSONArray("words").put(JSONObject().put("word_id", prompt.number).put("word", prompt.text)
+                    .put("expression_id", prompt.id).put("expression_type", prompt.type)
+                    .put("target_word_ids", JSONArray(prompt.targetWordIds)).put("attempts", JSONArray()))
+            }
+        }
+        return additions.size
+    }
+
     @Synchronized fun addAttempt(id: Int, transcript: String, referencePlayed: Boolean, wav: ByteArray, retest: Boolean) {
-        require(validPronunciationWav(wav)) { "没有有效录音" }
+        require(validPronunciationWav(wav, recordSeconds)) { "没有有效录音" }
         val word = state.words().firstOrNull { it.wordId() == id } ?: error("词条不存在")
         require(word.completed() == retest) { "此词状态已变化，请重新选择" }
         require(retest || !word.deferred()) { "请先把词放回练习" }
@@ -291,7 +376,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 val id = UUID.randomUUID().toString()
                 group.forEach { byId.getValue(it.getString("attempt_id")).put("batch_id", id) }
                 root.getJSONArray("batches").put(JSONObject().put("batch_id", id)
-                    .put("chunk_size", CHUNK_SIZE).put("uploaded", false))
+                    .put("chunk_size", chunkSize).put("uploaded", false))
             }
         }
         return state.batches().filter { !it.optBoolean("uploaded") }.map { it.getString("batch_id") }
@@ -300,9 +385,9 @@ internal class PronunciationStore private constructor(private val dir: File, ros
     fun readAudio(attempt: JSONObject): ByteArray {
         val id = attempt.getString("attempt_id")
         val file = audioFile(id)
-        check(file.isFile && file.length() in 45L..MAX_AUDIO_BYTES.toLong()) { "本地录音缺失或无效 " + id.take(8) }
-        val bytes = file.inputStream().use { it.readBounded(MAX_AUDIO_BYTES) }
-        check(validPronunciationWav(bytes)) { "录音格式错误 " + id.take(8) }
+        check(file.isFile && file.length() in 45L..audioByteLimit.toLong()) { "本地录音缺失或无效 " + id.take(8) }
+        val bytes = file.inputStream().use { it.readBounded(audioByteLimit) }
+        check(validPronunciationWav(bytes, recordSeconds)) { "录音格式错误 " + id.take(8) }
         val digest = attempt.optString("audio_sha256")
         check(digest.isBlank() || digest == bytes.sha256()) { "本地录音校验失败 " + id.take(8) }
         return bytes
@@ -333,7 +418,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                 val id = item.getString("attempt_id")
                 require(seen.add(id)) { "分析包含重复的尝试 ID" }
                 val (word, attempt) = known[id] ?: error("分析包含未知的尝试 ID")
-                require(word.wordId() == item.getInt("word_id") && word.wordText() == item.getString("word")) { "分析词条不匹配" }
+                require(matchesIdentity(word, item)) { "分析练习项不匹配" }
                 val status = item.getString("status")
                 require(status in setOf("green", "yellow", "red", "uncertain")) { "未知分析状态" }
                 val evidence = item.optString("evidence").trim().take(1200)
@@ -374,6 +459,10 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                     }
                     if (verified && effectiveStatus != "uncertain") {
                         item.numericPronunciationScore()?.let { replacement.put("score", it) }
+                        if (expressionMode) replacement.put("subscores", expressionSubscores(item))
+                    }
+                    if (verified && expressionMode) {
+                        replacement.put("heard_text", item.optString("heard_text").take(1500))
                     }
                     attempt.put("result", replacement)
                     scoreChanges++
@@ -392,6 +481,23 @@ internal class PronunciationStore private constructor(private val dir: File, ros
                         existing.numericPronunciationScore() == null) {
                         existing.put("score", numeric)
                         changed = true
+                    }
+                    if (expressionMode && existing != null && !existing.optBoolean("provisional") &&
+                        !existing.optBoolean("withdrawn") && existing.optString("status") == effectiveStatus) {
+                        val scores = existing.optJSONObject("subscores") ?: JSONObject()
+                        val incomingScores = expressionSubscores(item)
+                        if (effectiveStatus != "uncertain") for (key in expressionScoreKeys) {
+                            if (!scores.has(key) && incomingScores.has(key)) {
+                                scores.put(key, incomingScores.getInt(key))
+                                existing.put("subscores", scores)
+                                changed = true
+                            }
+                        }
+                        val heardText = item.optString("heard_text").trim().take(1500)
+                        if (existing.optString("heard_text").isBlank() && heardText.isNotBlank()) {
+                            existing.put("heard_text", heardText)
+                            changed = true
+                        }
                     }
                     val previous = parsePronunciationHeard(existing?.optJSONObject("heard"))
                     if (heard != null && existing != null && (previous == null ||
@@ -431,7 +537,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
             val id = item.getString("attempt_id")
             require(selected.add(id)) { "撤回包含重复尝试 ID" }
             val (word, attempt) = known[id] ?: error("撤回包含未知的尝试 ID")
-            require(word.wordId() == item.getInt("word_id") && word.wordText() == item.getString("word")) { "撤回词条不匹配" }
+            require(matchesIdentity(word, item)) { "撤回练习项不匹配" }
             val original = attempt.optString("audio_sha256").takeIf { pronunciationDigest.matches(it) } ?: trustedHashes[id]
             require(original != null && original == item.opt("audio_sha256") &&
                 item.opt("status") == "uncertain" && item.opt("audio_reviewed") == false &&
@@ -458,6 +564,7 @@ internal class PronunciationStore private constructor(private val dir: File, ros
     }
 
     @Synchronized fun refillFromRankedRoster(fallbackWords: List<String>): Int {
+        require(!expressionMode) { "表达题库由 English 分配，不能本机补编号" }
         val before = state.activeWords().size
         if (before >= POOL_SIZE) return 0
         change { root ->
@@ -603,7 +710,7 @@ internal class PronunciationCloud internal constructor(
         check(i == end && names == expected) { "远端 ZIP 目录不完整" }
     }
 
-    private fun verifyZip(bytes: ByteArray, audio: Map<String, ByteArray>): String {
+    private fun verifyZip(bytes: ByteArray, audio: Map<String, ByteArray>, audioByteLimit: Int): String {
         verifyZipDirectory(bytes, audio.keys)
         val seen = HashSet<String>()
         ZipInputStream(bytes.inputStream()).use { zip ->
@@ -611,7 +718,7 @@ internal class PronunciationCloud internal constructor(
                 val entry = zip.nextEntry ?: break
                 val expected = audio[entry.name]
                 check(!entry.isDirectory && seen.add(entry.name) && expected != null) { "远端录音分包条目不匹配" }
-                check(zip.readBounded(MAX_AUDIO_BYTES).contentEquals(expected)) { "远端 WAV 与本地不同" }
+                check(zip.readBounded(audioByteLimit).contentEquals(expected)) { "远端 WAV 与本地不同" }
                 zip.closeEntry()
             }
         }
@@ -619,7 +726,7 @@ internal class PronunciationCloud internal constructor(
         return bytes.sha256()
     }
 
-    private fun verifyManifest(remote: ByteArray, local: JSONObject, legacy: Boolean) {
+    private fun verifyManifest(remote: ByteArray, local: JSONObject, legacy: Boolean, expressionMode: Boolean) {
         val stored = JSONObject(remote.toString(Charsets.UTF_8))
         val keys = listOf("schema_version", "batch_id")
         check(keys.all { stored.get(it) == local.get(it) }) { "远端清单标识不同" }
@@ -627,9 +734,13 @@ internal class PronunciationCloud internal constructor(
         val expected = local.getJSONArray("attempts").rows()
         check(actual.size == expected.size) { "远端清单条数不同" }
         for ((a, b) in actual.zip(expected)) {
-            val names = listOf("attempt_id", "word_id", "word", "transcript", "reference_played", "created_at", "chunk", "audio")
+            val identityFields = if (expressionMode) listOf("expression_id", "expression_type", "text_en") else listOf("word_id", "word")
+            val names = listOf("attempt_id", "transcript", "reference_played", "created_at", "chunk", "audio") + identityFields
             val checked = if (legacy && !a.has("audio_sha256")) names else names + listOf("audio_sha256", "chunk_sha256", "retest")
             check(checked.all { a.get(it) == b.get(it) }) { "远端清单与本地不符" }
+            if (expressionMode) check(a.optJSONArray("target_word_ids")?.toString() == b.optJSONArray("target_word_ids")?.toString()) {
+                "远端清单目标词与本地不符"
+            }
         }
     }
 
@@ -677,10 +788,10 @@ internal class PronunciationCloud internal constructor(
     private suspend fun uploadBatch(store: PronunciationStore, token: String, snapshot: JSONObject, id: String,
                                     progress: suspend (String) -> Unit): Int {
         val chunkSize = snapshot.batches().first { it.getString("batch_id") == id }.optInt("chunk_size", LEGACY_CHUNK_SIZE)
-        check(chunkSize in listOf(CHUNK_SIZE, LEGACY_CHUNK_SIZE)) { "分包格式未知" }
+        check(if (store.expressionMode) chunkSize == store.chunkSize else chunkSize in listOf(CHUNK_SIZE, LEGACY_CHUNK_SIZE)) { "分包格式未知" }
         val pairs = snapshot.allAttempts().filter { (_, a) -> a.optString("batch_id") == id }
         check(pairs.isNotEmpty()) { "空批次" }
-        val path = REMOTE_ROOT + "/submissions/" + id
+        val path = store.remoteRoot + "/submissions/" + id
         val entries = JSONArray()
         val groups = pairs.chunked(chunkSize)
         for ((index, group) in groups.withIndex()) {
@@ -699,13 +810,14 @@ internal class PronunciationCloud internal constructor(
             } else {
                 // Legacy ZIP names and timestamps already on GitHub cannot be overwritten.
                 val remote = remoteFile(token, remotePath, MAX_ZIP_BYTES) ?: error("远端分包不可读")
-                verifyZip(remote, local)
+                verifyZip(remote, local, store.audioByteLimit)
             }
             for ((word, attempt) in group) {
                 val attemptId = attempt.getString("attempt_id")
                 val audioName = attemptId + ".wav"
-                entries.put(JSONObject().put("attempt_id", attemptId)
-                    .put("word_id", word.wordId()).put("word", word.wordText())
+                val entry = store.identity(word)
+                if (store.expressionMode) entry.put("target_word_ids", word.optJSONArray("target_word_ids") ?: JSONArray())
+                entries.put(entry.put("attempt_id", attemptId)
                     .put("transcript", attempt.optString("transcript"))
                     .put("reference_played", attempt.optBoolean("reference_played"))
                     .put("retest", attempt.optBoolean("retest")).put("created_at", attempt.getString("created_at"))
@@ -720,16 +832,61 @@ internal class PronunciationCloud internal constructor(
         val prevManifest = remoteFile(token, manifestPath, MAX_JSON_BYTES)
         currentCoroutineContext().ensureActive()
         if (prevManifest == null) createOnce(token, manifestPath, data.toString().toByteArray(Charsets.UTF_8))
-        else verifyManifest(prevManifest, data, chunkSize == LEGACY_CHUNK_SIZE)
+        else verifyManifest(prevManifest, data, !store.expressionMode && chunkSize == LEGACY_CHUNK_SIZE, store.expressionMode)
         return pairs.size
     }
 
     private fun readJson(token: String, path: String): JSONObject? =
         remoteFile(token, path, MAX_JSON_BYTES)?.let { JSONObject(it.toString(Charsets.UTF_8)) }
 
+    // Only registered immutable expression IDs are imported. No local numbering or word records are touched.
+    suspend fun syncExpressionCatalog(store: PronunciationStore): Int = pronunciationExchange.withLock {
+        withContext(Dispatchers.IO) {
+            require(store.expressionMode)
+            val token = token()
+            verify(token)
+            val registry = readJson(token, "content/expression-id-registry.json") ?: error("找不到表达题库登记")
+            val manifest = readJson(token, "content/manifest.json") ?: error("找不到题库清单")
+            require(registry.getInt("schema_version") == 1 && registry.getString("prefix") == "E" &&
+                registry.getInt("digits") == 6 && manifest.getInt("schema_version") == 1) { "题库版本不支持" }
+            val packs = manifest.getJSONArray("packs").rows().associateBy { it.getString("id") }
+            val loaded = HashMap<String, JSONObject>()
+            val all = ArrayList<ExpressionPrompt>()
+            val allocated = HashSet<Int>()
+            for (allocation in registry.getJSONArray("allocations").rows()) {
+                currentCoroutineContext().ensureActive()
+                val first = expressionNumber(allocation.getString("first"))
+                val last = expressionNumber(allocation.getString("last"))
+                require(last >= first && last - first < 10000 && last - first + 1 == allocation.getInt("count")) { "编号登记范围无效" }
+                require((first..last).all { allocated.add(it) }) { "表达编号重复登记" }
+                val packId = allocation.getString("pack_id")
+                val entry = packs[packId] ?: continue // A retired pack may be absent; local recordings remain.
+                val path = allocation.getString("path")
+                require(path == entry.getString("path") && path.matches(Regex("content/drills/[A-Za-z0-9_-]+\\.json"))) { "题库路径不匹配" }
+                val type = allocation.getString("expression_type")
+                val pack = loaded.getOrPut(path) { readJson(token, path) ?: error("找不到题库：" + packId) }
+                require(pack.getInt("schema_version") == 1 && pack.getString("id") == packId) { "题库标识不匹配" }
+                val rows = pack.getJSONArray("lines").rows().filter { line ->
+                    val id = line.getString("id")
+                    id.matches(Regex("E[0-9]{6}")) && expressionNumber(id) in first..last
+                }
+                require(rows.size == last - first + 1 && rows.map { it.getString("id") }.distinct().size == rows.size) { "题库编号缺失或重复" }
+                for (line in rows) {
+                    require(line.getString("expression_type") == type) { "表达类型不一致" }
+                    val ids = line.optJSONArray("target_word_ids")?.let { a -> (0 until a.length()).map { a.getInt(it) } }.orEmpty()
+                    all.add(ExpressionPrompt(line.getString("id"), type, line.getString("text_en"), ids))
+                }
+            }
+            require(allocated.all { it < registry.getInt("next_number") }) { "表达编号登记进度错误" }
+            currentCoroutineContext().ensureActive()
+            store.mergeExpressions(all)
+        }
+    }
+
     // Called only after the separate refill confirmation, never by a score sync.
     suspend fun refillOnRequest(store: PronunciationStore): Int = pronunciationExchange.withLock {
         withContext(Dispatchers.IO) {
+            require(!store.expressionMode)
             val state = store.snapshot()
             val vacancies = POOL_SIZE - state.activeWords().size
             if (vacancies <= 0) return@withContext 0
@@ -756,7 +913,8 @@ internal class PronunciationCloud internal constructor(
                 val result = attempt.optJSONObject("result")
                 result == null || result.optBoolean("provisional") ||
                     (result.optString("status") == "uncertain" ||
-                        (!word.completed() && result.numericPronunciationScore() == null))
+                        (!word.completed() && result.numericPronunciationScore() == null) ||
+                        (store.expressionMode && expressionScoreKeys.any { key -> !expressionSubscores(result).has(key) }))
             }.mapTo(HashSet()) { (_, attempt) -> attempt.optString("batch_id") }
             val uploadedIds = uploaded.map { it.getString("batch_id") }
             if (requestedBatchId != null && requestedBatchId !in uploadedIds) {
@@ -764,7 +922,7 @@ internal class PronunciationCloud internal constructor(
             }
             val failed = ArrayList<String>()
             val reviewWithdrawals = if (requestedBatchId != null) emptySet() else try {
-                val index = readJson(token, WITHDRAWALS_PATH)
+                val index = readJson(token, store.remoteRoot + "/review-withdrawals.json")
                 if (index == null) emptySet() else {
                     require(index.getInt("schema_version") == 1) { "撤回索引版本未知" }
                     val entries = index.getJSONArray("batches")
@@ -789,7 +947,7 @@ internal class PronunciationCloud internal constructor(
             for (id in batchIds) {
                 currentCoroutineContext().ensureActive()
                 try {
-                    val incoming = readJson(token, REMOTE_ROOT + "/results/" + id + ".json") ?: continue
+                    val incoming = readJson(token, store.remoteRoot + "/results/" + id + ".json") ?: continue
                     val isWithdrawal = incoming.opt("review_withdrawn") == true
                     val hashes = attempts.filter { it.optString("batch_id") == id }.mapNotNull { a ->
                         // Verify against the local WAV, not a hash echoed by an analysis file.
