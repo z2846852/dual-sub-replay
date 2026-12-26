@@ -246,6 +246,14 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         old?.release()
     }
 
+    // One persisted preference, shared by the practice shortcut and settings.
+    fun setAutoReference(enabled: Boolean) {
+        if (autoReference == enabled) return
+        autoReference = enabled
+        prefs.edit().putBoolean("reference", enabled).apply()
+        if (!enabled) stopPlayback()
+    }
+
     fun abortCapture() {
         if (recording) message = "录音已中断，未自动跳题。"
         captureStop?.set(true)
@@ -415,7 +423,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         }
     }
 
-    LaunchedEffect(current?.wordId(), autoReference, tab) {
+    LaunchedEffect(current?.wordId(), autoReference, tab, independentRound) {
         val word = current
         if (word != null && autoReference && !independentRound && tab == PronunciationTab.TRAIN && !recording) playReference(word)
     }
@@ -776,7 +784,21 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                             }
                             if (tab == PronunciationTab.TRAIN) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("评分 0–100 · 红→黄→绿", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                                    // Blind reading switches off only automatic reference audio.
+                                    // Manual examples are still available and retain the assisted-reading flag.
+                                    FilterChip(
+                                        selected = autoReference && !independentRound,
+                                        enabled = !busy && !recording && !independentRound,
+                                        onClick = { setAutoReference(!autoReference) },
+                                        label = {
+                                            Text(when {
+                                                independentRound -> "独立练习 · 自动朗读关"
+                                                autoReference -> "自动朗读：开"
+                                                else -> "自动朗读：关"
+                                            })
+                                        },
+                                    )
+                                    Spacer(Modifier.weight(1f))
                                     TextButton(enabled = !busy && !recording, onClick = { chosen = emptySet(); auditFilter = PronunciationAuditFilter.ALL; audit = true }) {
                                         Text("批量审核")
                                     }
@@ -901,12 +923,13 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         text = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(autoReference, onCheckedChange = {
-                        autoReference = it; prefs.edit().putBoolean("reference", it).apply()
-                        if (!it) stopPlayback()
-                    })
-                    Text("自动播放 Google 发音（听过后 10 分钟内计跟读）")
+                    Checkbox(autoReference, onCheckedChange = ::setAutoReference)
+                    Text("自动朗读 Google 标准发音")
                 }
+                Text("打开：切换单词时自动播放；关闭：盲读，仍可手动播放示范。听过本词示范后 10 分钟内录音仍计跟读。",
+                    style = MaterialTheme.typography.bodySmall)
+                if (independentRound) Text("独立练习中暂停自动朗读；退出后恢复上述设置。",
+                    style = MaterialTheme.typography.bodySmall)
                 Text("按住录音，松开保存；练习中保存成功后自动前进，末尾停止。", style = MaterialTheme.typography.bodySmall)
             }
         }, confirmButton = { TextButton(onClick = { settings = false }) { Text("完成") } })
