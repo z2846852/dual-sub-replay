@@ -67,9 +67,26 @@ jobs:
       - name: Show failing tests
         if: failure()
         run: python3 tools/report_failed_tests.py app/build/test-results/ --title "Failed unit tests"
+      - name: Print every lint error
+        if: always()
+        shell: bash
+        run: |
+          find app/build -name 'lint-results-debug.txt' -exec sh -c 'echo "$1"; grep -A 3 "Error:" "$1" || true' _ {} \;
+      - name: Keep actual lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-lint-diagnostic
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          retention-days: 7
+          if-no-files-found: warn
+
 
   emulator:
-    if: github.repository == 'z2846852/dual-sub-replay' && ((inputs.emulator && github.ref == 'refs/heads/main') || github.ref == 'refs/heads/replay-candidate-20261227-daily-r1')
+    # Only the full diagnostic lint/unit build is repeated; the original R1 emulator is still running.
+    if: inputs.emulator && github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
