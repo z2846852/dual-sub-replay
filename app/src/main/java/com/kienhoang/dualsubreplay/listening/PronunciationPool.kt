@@ -19,10 +19,6 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,12 +26,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
@@ -167,27 +160,170 @@ private enum class PronunciationTab(val label: String) {
     TRAIN("练习"), DEFERRED("已放弃"), ARCHIVE("已完成"), SUMMARY("总览"),
 }
 
+/** The display number is independent of the two existing persistent ID namespaces. */
+internal data class PronunciationPromptKey(val expression: Boolean, val number: Int) {
+    val label: String get() = if (expression) "E$number" else number.toString()
+}
+
+private data class PronunciationOverviewRow(
+    val key: PronunciationPromptKey, val text: String, val stage: String,
+    val score: Int?, val membership: String = "",
+)
+
 @Composable
-internal fun PronunciationPoolDialog(onClose: () -> Unit) {
+internal fun PronunciationPoolDialog(
+    wordStoreOverride: PronunciationStore? = null, expressionStoreOverride: PronunciationStore? = null,
+    initialRoute: PronunciationPromptKey? = null, onClose: () -> Unit,
+) {
     val context = LocalContext.current.applicationContext
-    var expressionMode by remember { mutableStateOf(false) }
-    var store by remember { mutableStateOf<PronunciationStore?>(null) }
-    var loadFailed by remember { mutableStateOf(false) }
+    val navPrefs = remember(context) { context.getSharedPreferences("pronunciation_unified_navigation", Context.MODE_PRIVATE) }
+    var expressionMode by remember { mutableStateOf(initialRoute?.expression ?: navPrefs.getBoolean("expression", false)) }
+    var wordStore by remember { mutableStateOf<PronunciationStore?>(wordStoreOverride) }
+    var expressionStore by remember { mutableStateOf<PronunciationStore?>(expressionStoreOverride) }
+    var wordFailed by remember { mutableStateOf(false) }
+    var expressionFailed by remember { mutableStateOf(false) }
+    var focusRequest by remember { mutableStateOf(initialRoute) }
+    var serial by remember { mutableIntStateOf(0) }
+    var overview by remember { mutableStateOf(false) }
+    var overviewAnchor by remember { mutableStateOf<PronunciationPromptKey?>(null) }
     LaunchedEffect(context) {
-        try { store = withContext(Dispatchers.IO) { PronunciationStore.open(context) } }
+        try { wordStore = wordStoreOverride ?: withContext(Dispatchers.IO) { PronunciationStore.open(context) } }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { loadFailed = true }
+        catch (_: Exception) { wordFailed = true }
     }
-    val opened = store
-    if (expressionMode) ExpressionPronunciationDialog(onBackToWords = { expressionMode = false }, onClose = onClose)
-    else if (opened != null) PronunciationPoolScreen(opened, onClose, onExpressions = { expressionMode = true })
-    else AlertDialog(onDismissRequest = onClose, title = { Text(if (loadFailed) "发音记录读取失败" else "正在读取发音记录") },
-        text = { Text(if (loadFailed) "本地文件保留，未重置。" else "录音和编号不会改变。") },
-        confirmButton = { TextButton(onClick = onClose) { Text("返回") } })
+    LaunchedEffect(context) {
+        try { expressionStore = expressionStoreOverride ?: withContext(Dispatchers.IO) { PronunciationStore.openExpressions(context) } }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { expressionFailed = true }
+    }
+    fun openOverview(key: PronunciationPromptKey?) {
+        overviewAnchor = key
+        overview = true
+    }
+    fun select(key: PronunciationPromptKey?) {
+        if (key != null && key == overviewAnchor) { overview = false; return }
+        expressionMode = key?.expression ?: true
+        navPrefs.edit().putBoolean("expression", expressionMode).apply()
+        focusRequest = key
+        serial++
+        overview = false
+    }
+    val words = wordStore
+    val expressions = expressionStore
+    if (expressionMode && expressions != null) {
+        ExpressionPronunciationScreen(expressions, onOverview = ::openOverview, onClose = onClose,
+            requestedId = focusRequest?.takeIf { it.expression }?.number, requestSerial = serial)
+    } else if (!expressionMode && words != null) {
+        PronunciationPoolScreen(words, onClose, onOverview = ::openOverview,
+            requestedId = focusRequest?.takeUnless { it.expression }?.number, requestSerial = serial)
+    } else AlertDialog(onDismissRequest = onClose,
+        title = { Text(if (if (expressionMode) expressionFailed else wordFailed) "发音记录读取失败" else "正在读取发音记录") },
+        text = { Text("本地文件保留，录音和编号不会重置。") },
+        confirmButton = { TextButton(onClick = onClose) { Text("返回") } },
+        dismissButton = { TextButton(onClick = { openOverview(null) }) { Text("总览") } })
+    // Keep the practice screen composed underneath: closing the overview never selects another item.
+    if (overview) PronunciationOverviewDialog(words, expressions, overviewAnchor,
+        onSelect = { select(it) }, onExpressionCatalog = { select(null) }, onClose = { overview = false })
 }
 
 @Composable
-private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Unit, onExpressions: () -> Unit) {
+internal fun PronunciationOverviewDialog(
+    words: PronunciationStore?, expressions: PronunciationStore?, anchor: PronunciationPromptKey?,
+    onSelect: (PronunciationPromptKey) -> Unit, onExpressionCatalog: () -> Unit, onClose: () -> Unit,
+) {
+    var wordRoot by remember(words) { mutableStateOf<JSONObject?>(null) }
+    var expressionRoot by remember(expressions) { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(words) { words?.let { store -> store.changes.collect { wordRoot = withContext(Dispatchers.IO) { store.snapshot() } } } }
+    LaunchedEffect(expressions) { expressions?.let { store -> store.changes.collect { expressionRoot = withContext(Dispatchers.IO) { store.snapshot() } } } }
+    var query by remember { mutableStateOf("") }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val all = remember(wordRoot, expressionRoot) {
+        val wordRows = wordRoot?.let { root -> root.words().sortedBy { it.wordId() }.map { word ->
+            PronunciationOverviewRow(PronunciationPromptKey(false, word.wordId()), word.wordText(),
+                root.practiceStage(word), word.wordScore(),
+                when { word.completed() -> "已完成"; word.deferred() -> "已放弃"; else -> "" })
+        } }.orEmpty()
+        val expressionRows = expressionRoot?.let { root -> root.words().sortedBy { it.wordId() }.map { prompt ->
+            PronunciationOverviewRow(PronunciationPromptKey(true, prompt.wordId()), prompt.wordText(),
+                root.attemptStatus(prompt.latest()), prompt.wordScore())
+        } }.orEmpty()
+        wordRows + expressionRows
+    }
+    val matches = remember(all, query) {
+        val q = query.trim().removePrefix("#")
+        all.filter { q.isEmpty() || it.text.contains(q, ignoreCase = true) ||
+            it.key.label.equals(q, true) || (it.key.expression &&
+                q.startsWith("e", true) && q.drop(1).toIntOrNull() == it.key.number) }
+    }
+    var anchored by remember(anchor) { mutableStateOf(false) }
+    var jumpIndex by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(matches.size, query, jumpIndex) {
+        val jump = jumpIndex
+        if (query.isBlank() && jump != null) {
+            if (jump in matches.indices) listState.scrollToItem(jump)
+            jumpIndex = null
+            anchored = true
+        } else if (query.isBlank() && !anchored) {
+            val index = matches.indexOfFirst { it.key == anchor }
+            if (index >= 0) { listState.scrollToItem(index); anchored = true }
+        } else if (query.isNotBlank() && matches.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+    Dialog(onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)) {
+        Scaffold(topBar = {
+            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("发音总览", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClose, modifier = Modifier.testTag("pronunciation_overview_close")) { Text("返回本题") }
+                }
+                OutlinedTextField(value = query, onValueChange = { query = it },
+                    label = { Text("编号或英文内容") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("pronunciation_overview_search"))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${all.count { !it.key.expression }} 词 · ${all.count { it.key.expression }} 表达 · ${matches.size} 条",
+                        style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { query = ""; jumpIndex = 0 }) { Text("到开头") }
+                    TextButton(onClick = {
+                        query = ""
+                        val index = all.indexOfFirst { it.key.expression }
+                        if (index >= 0) jumpIndex = index else onExpressionCatalog()
+                    }) { Text("到表达") }
+                }
+            }
+        }) { padding ->
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().testTag("pronunciation_overview").padding(padding).navigationBarsPadding()
+                .imePadding().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(matches, key = { it.key.label }) { row ->
+                    Surface(shape = RoundedCornerShape(10.dp),
+                        color = if (row.key == anchor) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth().testTag("pronunciation_overview_" + row.key.label)
+                            .clickable(role = Role.Button) { onSelect(row.key) }) {
+                        Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(row.key.label, Modifier.widthIn(min = 48.dp), style = MaterialTheme.typography.labelLarge)
+                            Column(Modifier.weight(1f)) {
+                                Text(row.text, style = MaterialTheme.typography.bodyMedium)
+                                if (row.membership.isNotBlank()) Text(row.membership, style = MaterialTheme.typography.labelSmall)
+                            }
+                            PronunciationBadge(row.stage, row.score)
+                        }
+                    }
+                }
+                if (matches.isEmpty()) item { Text("没有匹配练习。", style = MaterialTheme.typography.bodyMedium) }
+                if (expressionRoot?.words().orEmpty().isEmpty()) item {
+                    TextButton(onClick = onExpressionCatalog) { Text("打开并同步表达题库") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PronunciationPoolScreen(
+    store: PronunciationStore, onClose: () -> Unit, onOverview: (PronunciationPromptKey?) -> Unit,
+    requestedId: Int? = null, requestSerial: Int = 0,
+) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val focus = LocalFocusManager.current
@@ -198,12 +334,10 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     val scope = rememberCoroutineScope()
     var view by remember(store) { mutableStateOf<JSONObject?>(null) }
     var tab by remember { mutableStateOf(PronunciationTab.TRAIN) }
-    var selected by remember { mutableIntStateOf(prefs.getInt("selected", 1)) }
+    var selected by remember { mutableIntStateOf(requestedId ?: prefs.getInt("selected", 1)) }
+    var appliedRequest by remember { mutableIntStateOf(-1) }
     val drafts = remember(context) { context.getSharedPreferences("pronunciation_word_drafts_v1", Context.MODE_PRIVATE) }
-    var gridExpanded by remember { mutableStateOf(false) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var searchText by remember { mutableStateOf("") }
-    var gridScrollTarget by remember { mutableStateOf<Int?>(null) }
+    var more by remember { mutableStateOf(false) }
     var autoReference by remember { mutableStateOf(prefs.getBoolean("reference", false)) }
     var useKk by remember { mutableStateOf(prefs.getBoolean("pronunciation_kk", false)) }
     var weakOnly by remember { mutableStateOf(false) }
@@ -302,9 +436,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         PronunciationTab.SUMMARY -> emptyList()
     } }
     val stages = remember(root, grid) { grid.associate { it.wordId() to (root?.practiceStage(it) ?: "new") } }
-    val counts = remember(stages) { stages.values.groupingBy { it }.eachCount() }
     val current = grid.firstOrNull { it.wordId() == selected }
-    val gridState = rememberLazyGridState()
     val draftKey = current?.let { (if (tab == PronunciationTab.ARCHIVE) "retest_" else "word_") + it.wordId() }
     var transcript by remember(draftKey) {
         mutableStateOf(draftKey?.let { key ->
@@ -315,25 +447,6 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
     fun saveDraft(value: String) {
         transcript = value.take(500)
         draftKey?.let { drafts.edit().putString(it, transcript).apply() }
-    }
-    val canExpandGrid by rememberUpdatedState(!gridExpanded && !busy && !recording)
-    val gridExpansion = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (canExpandGrid && available.y < -8f) {
-                    gridExpanded = true
-                }
-                return Offset.Zero
-            }
-        }
-    }
-    LaunchedEffect(grid, gridScrollTarget) {
-        val id = gridScrollTarget ?: return@LaunchedEffect
-        val index = grid.indexOfFirst { it.wordId() == id }
-        if (index >= 0) {
-            gridState.scrollToItem(index)
-            gridScrollTarget = null
-        }
     }
     val canCapture = current != null && (tab == PronunciationTab.TRAIN || tab == PronunciationTab.ARCHIVE)
     var archiveRetest by remember { mutableStateOf(false) }
@@ -349,8 +462,9 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         levels = List(40) { 0f }
     }
 
-    LaunchedEffect(root, tab, weakOnly, retryIds, busy, recording) {
-        if (!busy && !recording && grid.isNotEmpty() && current == null) {
+    LaunchedEffect(root, tab, weakOnly, retryIds, busy, recording, appliedRequest) {
+        if (!busy && !recording && grid.isNotEmpty() && current == null &&
+            (requestedId == null || appliedRequest == requestSerial)) {
             select(if (tab == PronunciationTab.ARCHIVE) grid.last().wordId() else grid.first().wordId())
         }
     }
@@ -360,7 +474,6 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         stopPlayback()
         tab = target
         independentRound = false; retryIds = null
-        gridExpanded = false
         history = false
         archiveRetest = false
         select(when (target) {
@@ -369,7 +482,24 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
             PronunciationTab.DEFERRED -> deferred.firstOrNull()?.wordId() ?: 0
             PronunciationTab.SUMMARY -> 0
         })
-        scope.launch { gridState.scrollToItem(0) }
+    }
+
+    LaunchedEffect(root != null, requestedId, requestSerial) {
+        if (root == null) return@LaunchedEffect
+        val id = requestedId ?: return@LaunchedEffect
+        val target = when {
+            active.any { it.wordId() == id } -> PronunciationTab.TRAIN
+            deferred.any { it.wordId() == id } -> PronunciationTab.DEFERRED
+            completed.any { it.wordId() == id } -> PronunciationTab.ARCHIVE
+            else -> null
+        }
+        if (target != null) {
+            independentRound = false; retryIds = null; weakOnly = false
+            switchTab(target)
+            select(id)
+            if (target == PronunciationTab.TRAIN) prefs.edit().putInt("selected", id).apply()
+        }
+        appliedRequest = requestSerial
     }
 
     fun playMedia(error: String, referenceWord: Int? = null, setSource: (MediaPlayer) -> Unit) {
@@ -427,9 +557,10 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         }
     }
 
-    LaunchedEffect(current?.wordId(), autoReference, tab, independentRound) {
+    LaunchedEffect(current?.wordId(), autoReference, tab, independentRound, requestedId, requestSerial, appliedRequest) {
         val word = current
-        if (word != null && autoReference && !independentRound && tab == PronunciationTab.TRAIN && !recording) playReference(word)
+        if (word != null && (requestedId == null || appliedRequest == requestSerial) &&
+            autoReference && !independentRound && tab == PronunciationTab.TRAIN && !recording) playReference(word)
     }
 
     fun moveForward(wrap: Boolean, onlyUnrecorded: Boolean = false) {
@@ -449,7 +580,6 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         }
         select(move.wordId)
         if (move.wrapped) message = if (onlyUnrecorded) "已从本组开头找到未录词。" else "已返回本组开头。"
-        scope.launch { gridState.scrollToItem(move.index) }
     }
 
     fun startRecording(): AtomicBoolean? {
@@ -472,6 +602,7 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
             var saved = false
             try {
                 val wav = recordPronunciation(stop) { level -> levels = levels.drop(1) + level }
+                require(wav.size < store.audioByteLimit) { "达到 8 秒上限，本次未保存，原录音保留。请重录。" }
                 // The existing eight-second safety cap must not advance while still held.
                 while (!stop.get()) delay(20)
                 currentCoroutineContext().ensureActive()
@@ -537,8 +668,6 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         independentRound = false
         retryIds = eligible.map { it.wordId() }.toSet()
         select(eligible.first().wordId())
-        gridExpanded = false
-        scope.launch { gridState.scrollToItem(0) }
         message = "重读 " + eligible.size + " 词 · 原录音和评分保留在历史"
     }
 
@@ -575,79 +704,52 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false,
             decorFitsSystemWindows = false)) {
         Scaffold(topBar = {
-            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("发音消消乐", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = {
-                        stopPlayback()
-                        searchText = ""
-                        searchOpen = true
-                    }, enabled = !busy && !recording) { Text("搜索") }
-                    TextButton(onClick = { settings = true }, enabled = !busy && !recording) { Text("设置") }
-                    TextButton(onClick = {
-                        if (busy) exchangeJob?.cancel() else onClose()
-                    }, enabled = !recording && (!busy || exchangeJob != null)) { Text(if (busy) "停止" else "返回") }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(selected = true, enabled = !busy && !recording, onClick = {}, label = { Text("单词") })
-                    FilterChip(selected = false, enabled = !busy && !recording, onClick = {
-                        stopPlayback()
-                        onExpressions()
-                    }, label = { Text("句子 / 短语") })
-                }
-                Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)).padding(3.dp)) {
-                    for (entry in PronunciationTab.entries) {
-                        val count = when (entry) {
-                            PronunciationTab.TRAIN -> " " + active.size
-                            PronunciationTab.DEFERRED -> " " + deferred.size
-                            PronunciationTab.ARCHIVE -> " " + completed.size
-                            PronunciationTab.SUMMARY -> ""
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("发音消消乐", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(enabled = !busy && !recording, onClick = {
+                    stopPlayback(); focus.clearFocus(); keyboard?.hide()
+                    onOverview(current?.let { PronunciationPromptKey(false, it.wordId()) })
+                }, modifier = Modifier.testTag("pronunciation_open_overview")) { Text("总览") }
+                Box {
+                    TextButton(enabled = !busy && !recording, onClick = { more = true }) { Text("更多") }
+                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                        PronunciationTab.entries.forEach { entry ->
+                            DropdownMenuItem(text = { Text(when (entry) {
+                                PronunciationTab.TRAIN -> "继续练习"
+                                PronunciationTab.SUMMARY -> "学习统计"
+                                else -> entry.label
+                            }) }, onClick = { more = false; switchTab(entry) })
                         }
-                        val activeTab = entry == tab
-                        Box(Modifier.weight(if (entry == PronunciationTab.SUMMARY) .7f else 1f)
-                            .heightIn(min = 40.dp).clip(RoundedCornerShape(9.dp))
-                            .background(if (activeTab) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                            .clickable(enabled = !busy && !recording, role = Role.Tab) { switchTab(entry) }
-                            .semantics { this.selected = activeTab }, contentAlignment = Alignment.Center) {
-                            Text(entry.label + count, style = MaterialTheme.typography.labelLarge,
-                                color = if (activeTab) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
+                        DropdownMenuItem(text = { Text("自动朗读：" + if (autoReference) "开" else "关") },
+                            enabled = !independentRound, onClick = { more = false; setAutoReference(!autoReference) })
+                        DropdownMenuItem(text = { Text("设置") }, onClick = { more = false; settings = true })
+                        DropdownMenuItem(text = { Text("找未录单词") }, enabled = tab == PronunciationTab.TRAIN && grid.isNotEmpty(),
+                            onClick = { more = false; moveForward(wrap = true, onlyUnrecorded = true) })
+                        DropdownMenuItem(text = { Text(if (weakOnly) "练习全部" else "只练弱点") },
+                            enabled = tab == PronunciationTab.TRAIN, onClick = { more = false; weakOnly = !weakOnly })
+                        DropdownMenuItem(text = { Text("批量审核") }, enabled = tab == PronunciationTab.TRAIN,
+                            onClick = { more = false; chosen = emptySet(); auditFilter = PronunciationAuditFilter.ALL; audit = true })
+                        DropdownMenuItem(text = { Text("上传 (${unsent.size})") }, enabled = unsent.isNotEmpty(),
+                            onClick = { more = false; uploadExcluded = emptySet(); uploadReview = true })
+                        DropdownMenuItem(text = { Text("同步分析 ($awaiting)") }, enabled = uploadedIds.isNotEmpty(),
+                            onClick = { more = false; syncAnalysis() })
+                        if (undoMembership != null) DropdownMenuItem(text = { Text("撤销归档") }, onClick = {
+                            more = false; undoMembership?.let { (ids, previous) -> changeMembership(ids, previous, allowUndo = false) }
+                        })
                     }
                 }
-            }
-        }, bottomBar = {
-            if (!gridExpanded || tab == PronunciationTab.SUMMARY) Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 12.dp)) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                val queue = listOfNotNull(
-                    if (unsent.isNotEmpty()) "待传 " + unsent.size else null,
-                    if (awaiting > 0) "待分析 " + awaiting else null,
-                    if (unverifiable > 0) "待核实 " + unverifiable else null,
-                ).joinToString(" · ")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val info = listOf(queue, playbackNotice.ifBlank { message }).filter { it.isNotBlank() }.joinToString("\n")
-                    Text(info.ifBlank { if (submitted.isEmpty()) "本机练习" else "已上传 " + submitted.size + " 条" },
-                        modifier = Modifier.weight(1f).heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (undoMembership != null) TextButton(enabled = !busy && !recording, onClick = {
-                        undoMembership?.let { (ids, previous) -> changeMembership(ids, previous, allowUndo = false) }
-                    }) { Text("撤销") }
-                    TextButton(enabled = !busy && !recording && unsent.isNotEmpty(), onClick = {
-                        uploadExcluded = emptySet()
-                        uploadReview = true
-                    }) { Text("上传") }
-                    TextButton(enabled = !busy && !recording && uploadedIds.isNotEmpty(),
-                        onClick = { syncAnalysis() }) { Text("同步分析") }
-                }
+                TextButton(onClick = { if (busy) exchangeJob?.cancel() else onClose() },
+                    enabled = !recording && (!busy || exchangeJob != null)) { Text(if (busy) "停止" else "返回") }
             }
         }) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)
-                .then(if (gridExpanded) Modifier.navigationBarsPadding() else Modifier)
-                .padding(horizontal = 12.dp)) {
+            Column(Modifier.fillMaxSize().padding(padding).navigationBarsPadding().imePadding()
+                .padding(horizontal = 16.dp)) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (root == null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else if (tab == PronunciationTab.SUMMARY) {
+                    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.labelSmall)
                     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
                             PronunciationDashboard(active, submitted, !busy && !recording,
@@ -697,214 +799,129 @@ private fun PronunciationPoolScreen(store: PronunciationStore, onClose: () -> Un
                         }
                     }
                 } else {
-                    BoxWithConstraints(Modifier.fillMaxSize()) {
-                        // Keep the numbered grid on this screen, even with larger text or a visible IME.
-                        val cardLimit = (maxHeight - 108.dp).coerceAtLeast(maxHeight * .65f)
-                        Column(Modifier.fillMaxSize()) {
-                            val word = current
-                            if (!gridExpanded && word != null) key(word.wordId(), tab) {
-                                val lastRetest = word.latestRetest()
-                                val latest = word.latest() ?: word.attempts().lastOrNull { it.withheld() && !it.optBoolean("retest") }
-                                val attempt = if (tab == PronunciationTab.ARCHIVE) lastRetest ?: latest else latest
-                                val result = attempt?.optJSONObject("result")
-                                val stage = stages[word.wordId()] ?: "new"
-                                val ready = !busy && !recording
-                                Surface(Modifier.fillMaxWidth().heightIn(max = cardLimit), shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainer) {
-                                    Column(Modifier.practiceCardScroll().padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        val hideHints = independentRound || archiveRetest
-                                        if (hideHints) {
-                                            Text(word.wordText(), style = MaterialTheme.typography.headlineSmall)
-                                            Text(if (heardRecentReference(System.currentTimeMillis(), prefs.getLong("reference_at_" + word.wordId(), 0)))
-                                                "刚听过示范，本次按跟读记录" else "先自己读 · 示例和上次反馈已隐藏")
-                                        } else {
-                                            PronunciationHeading(word.wordId(), word.wordText(), stage, ready, score = result?.numericPronunciationScore()) { history = true }
-                                            PronunciationComparisonStrip(word = word.wordText(),
-                                                heard = parsePronunciationHeard(result?.optJSONObject("heard")), enabled = ready,
-                                                useKk = useKk,
-                                                onNotation = { useKk = !useKk; prefs.edit().putBoolean("pronunciation_kk", useKk).apply() },
-                                                playStandard = { playReference(word) },
-                                                playOriginal = if (attempt != null) ({ playAttempt(attempt) }) else null,
-                                                playPhone = { playPhone(word, it) },
-                                                onOpen = { openComparison(word, attempt) })
-                                        }
-                                        if (tab == PronunciationTab.DEFERRED) {
-                                            Text("录音可照常上传、同步分析。放回时不挤掉其他词。", style = MaterialTheme.typography.bodySmall)
-                                            Row {
-                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "active", "deferred") }, enabled = ready) { Text("放回练习") }
-                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "completed", "deferred") }, enabled = ready) { Text("已完成") }
-                                            }
-                                        }
-                                        if (tab == PronunciationTab.ARCHIVE && !archiveRetest) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(if (word.wordId() in due.map { it.wordId() }) "可复测" else if (lastRetest == null) "尚未复测"
-                                                    else "上次复测：" + pronunciationStageLabel(root.pronunciationStageFor(lastRetest)),
-                                                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                                TextButton(onClick = { archiveRetest = true }, enabled = !busy) { Text("复测") }
-                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "active", "completed") }, enabled = ready) { Text("恢复") }
-                                            }
-                                        }
-                                        if (tab == PronunciationTab.TRAIN || archiveRetest) {
-                                            PronunciationInput(transcript, ::saveDraft, ready, recording, levels)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                HoldPronunciationButton(
-                                                    enabled = !busy && !recording && !referencePlaying && canCapture,
-                                                    recording = recording,
-                                                    label = when {
-                                                        recording -> "松开保存"
-                                                        archiveRetest -> "按住复测"
-                                                        attempt != null -> "按住重读"
-                                                        else -> "按住说话"
-                                                    },
-                                                    onStart = {
-                                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                                            startRecording()
-                                                        } else {
-                                                            permission.launch(Manifest.permission.RECORD_AUDIO)
-                                                            null
-                                                        }
-                                                    },
-                                                    onCancel = { token -> if (captureStop === token) abortCapture() },
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                OutlinedButton(enabled = !busy, onClick = {
-                                                    if (recording) abortCapture()
-                                                    else if (archiveRetest) archiveRetest = false else moveForward(wrap = true)
-                                                }) { Text(if (recording || archiveRetest) "取消" else "下一词") }
-                                                if (tab == PronunciationTab.TRAIN) {
-                                                    TextButton(onClick = { moveForward(wrap = true) }, enabled = ready) { Text("跳过") }
-                                                }
-                                            }
-                                        }
-                                        if (tab == PronunciationTab.TRAIN && !recording) {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "completed") }, enabled = ready) { Text("移入已完成") }
-                                                TextButton(onClick = { changeMembership(setOf(word.wordId()), "deferred") }, enabled = ready) { Text("移入已放弃") }
-                                            }
-                                        }
-                                        if (!hideHints) PronunciationFeedback(pronunciationFeedback(result), compact = cardLimit < 340.dp)
+                    val word = current
+                    if (word == null) {
+                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(when {
+                                tab == PronunciationTab.ARCHIVE -> "暂无已完成词"
+                                tab == PronunciationTab.DEFERRED -> "暂无已放弃词"
+                                weakOnly -> "暂无待练弱点词"
+                                else -> "训练池暂无词"
+                            })
+                            TextButton(onClick = { onOverview(null) }) { Text("打开总览") }
+                        }
+                    } else key(word.wordId(), tab) {
+                        val lastRetest = word.latestRetest()
+                        val latest = word.latest() ?: word.attempts().lastOrNull { it.withheld() && !it.optBoolean("retest") }
+                        val attempt = if (tab == PronunciationTab.ARCHIVE) lastRetest ?: latest else latest
+                        val result = attempt?.optJSONObject("result")
+                        val stage = stages[word.wordId()] ?: "new"
+                        val ready = !busy && !recording
+                        val hideHints = independentRound || archiveRetest
+                        var showDetails by remember { mutableStateOf(false) }
+                        Surface(Modifier.fillMaxSize().testTag("pronunciation_focus"), color = MaterialTheme.colorScheme.background) {
+                            ExpressionCaptureLayout(Modifier.fillMaxSize().padding(14.dp), details = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(word.wordId().toString(), style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).testTag("pronunciation_focus_number"))
+                                    PronunciationBadge(stage, result?.numericPronunciationScore())
+                                    TextButton(onClick = { history = true }, enabled = ready) { Text("历史") }
+                                }
+                                Text(word.wordText(), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("pronunciation_focus_prompt"))
+                                val recent = heardRecentReference(System.currentTimeMillis(), prefs.getLong("reference_at_" + word.wordId(), 0))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (recent) "刚听过示范 · 跟读" else "未听示范 · 盲读",
+                                        style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                    if (!hideHints) TextButton(enabled = ready, onClick = { setAutoReference(!autoReference) }) {
+                                        Text(if (autoReference) "自动示范开" else "自动示范关")
                                     }
                                 }
-                            } else if (grid.isEmpty()) {
-                                Text(when {
-                                    tab == PronunciationTab.ARCHIVE -> "暂无已完成词"
-                                    tab == PronunciationTab.DEFERRED -> "暂无已放弃词"
-                                    weakOnly -> "暂无待练弱点词"
-                                    else -> "训练池暂无词"
-                                })
-                            }
-                            if (tab == PronunciationTab.TRAIN) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    // Blind reading switches off only automatic reference audio.
-                                    // Manual examples are still available and retain the assisted-reading flag.
-                                    FilterChip(
-                                        selected = autoReference && !independentRound,
-                                        enabled = !busy && !recording && !independentRound,
-                                        onClick = { setAutoReference(!autoReference) },
-                                        label = {
-                                            Text(when {
-                                                independentRound -> "独立练习 · 自动朗读关"
-                                                autoReference -> "自动朗读：开"
-                                                else -> "自动朗读：关"
-                                            })
+                                if (!hideHints) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(onClick = { if (referencePlaying) stopPlayback() else playReference(word) }, enabled = ready) {
+                                            Text(if (referencePlaying) "停止示范" else "听示范")
+                                        }
+                                        if (attempt != null) TextButton(onClick = { playAttempt(attempt) }, enabled = ready) { Text("回听原音") }
+                                        TextButton(onClick = { showDetails = !showDetails }, enabled = ready) {
+                                            Text(if (showDetails) "收起详情" else "详情")
+                                        }
+                                    }
+                                    PronunciationComparisonStrip(word = word.wordText(),
+                                            heard = parsePronunciationHeard(result?.optJSONObject("heard")), enabled = ready,
+                                            useKk = useKk,
+                                            onNotation = { useKk = !useKk; prefs.edit().putBoolean("pronunciation_kk", useKk).apply() },
+                                            playStandard = { playReference(word) },
+                                            playOriginal = if (attempt != null) ({ playAttempt(attempt) }) else null,
+                                            playPhone = { playPhone(word, it) }, onOpen = { openComparison(word, attempt) })
+                                    if (showDetails) {
+                                        if (tab == PronunciationTab.TRAIN || archiveRetest)
+                                            PronunciationInput(transcript, ::saveDraft, ready, false, levels)
+                                        PronunciationFeedback(pronunciationFeedback(result), compact = true)
+                                        if (tab == PronunciationTab.TRAIN) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(onClick = { changeMembership(setOf(word.wordId()), "completed") }, enabled = ready) { Text("移入已完成") }
+                                            TextButton(onClick = { changeMembership(setOf(word.wordId()), "deferred") }, enabled = ready) { Text("移入已放弃") }
+                                        }
+                                    }
+                                }
+                                if (tab == PronunciationTab.DEFERRED) Row {
+                                    TextButton(onClick = { changeMembership(setOf(word.wordId()), "active", "deferred") }, enabled = ready) { Text("放回练习") }
+                                    TextButton(onClick = { changeMembership(setOf(word.wordId()), "completed", "deferred") }, enabled = ready) { Text("已完成") }
+                                }
+                                if (tab == PronunciationTab.ARCHIVE && !archiveRetest) Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (word.wordId() in due.map { it.wordId() }) "可复测" else if (lastRetest == null) "尚未复测"
+                                        else "上次复测：" + pronunciationStageLabel(root.pronunciationStageFor(lastRetest)),
+                                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    TextButton(onClick = { archiveRetest = true }, enabled = ready) { Text("复测") }
+                                    TextButton(onClick = { changeMembership(setOf(word.wordId()), "active", "completed") }, enabled = ready) { Text("恢复") }
+                                }
+                                if (tab == PronunciationTab.TRAIN && retryIds != null)
+                                    TextButton(onClick = { independentRound = false; retryIds = null }, enabled = ready) { Text("退出本组练习") }
+                            }, controls = {
+                                if (tab == PronunciationTab.TRAIN || archiveRetest) {
+                                    HoldPronunciationButton(
+                                        enabled = !busy && !recording && !referencePlaying && canCapture,
+                                        recording = recording,
+                                        label = when {
+                                            recording -> "松开保存"
+                                            archiveRetest -> "按住复测"
+                                            attempt != null -> "按住重读"
+                                            else -> "按住说话"
                                         },
+                                        onStart = {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                                                startRecording()
+                                            else { permission.launch(Manifest.permission.RECORD_AUDIO); null }
+                                        },
+                                        onCancel = { token -> if (captureStop === token) abortCapture() },
+                                        modifier = Modifier.fillMaxWidth().height(52.dp).testTag("pronunciation_record_hold"),
                                     )
-                                    Spacer(Modifier.weight(1f))
-                                    TextButton(enabled = !busy && !recording, onClick = { chosen = emptySet(); auditFilter = PronunciationAuditFilter.ALL; audit = true }) {
-                                        Text("批量审核")
-                                    }
+                                    ExpressionRecordingMeter(recording, levels, maxSeconds = WORD_RECORD_SECONDS)
                                 }
-                            }
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                PronunciationLegend(counts, Modifier.weight(1f).heightIn(min = 36.dp), stages[selected])
-                                if (tab == PronunciationTab.TRAIN) {
-                                    if (retryIds != null) {
-                                        TextButton(onClick = { independentRound = false; retryIds = null }, enabled = !recording && !busy) {
-                                            Text(if (independentRound) "退出独立练习" else "退出重读 " + grid.size + " 词")
-                                        }
-                                    } else {
-                                        if (!weakOnly) TextButton(onClick = { moveForward(wrap = true, onlyUnrecorded = true) },
-                                            enabled = !recording && !busy && grid.isNotEmpty()) { Text("找未录") }
-                                        FilterChip(selected = weakOnly, onClick = { weakOnly = !weakOnly },
-                                            enabled = !recording && !busy, label = { Text("只练弱点") })
-                                    }
+                                val at = grid.indexOfFirst { it.wordId() == selected }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(enabled = ready && at > 0, modifier = Modifier.weight(1f),
+                                        onClick = { select(grid[at - 1].wordId()) }) { Text("上一词") }
+                                    OutlinedButton(enabled = !busy && (recording || archiveRetest || at in 0 until grid.lastIndex),
+                                        modifier = Modifier.weight(1f), onClick = {
+                                            if (recording) abortCapture()
+                                            else if (archiveRetest) archiveRetest = false else moveForward(wrap = false)
+                                        }) { Text(if (recording || archiveRetest) "取消" else "下一词") }
                                 }
-                            }
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (gridExpanded) "词库 · " + grid.size + " 词" else "上滑展开词库", Modifier.weight(1f),
-                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TextButton(enabled = !busy && !recording, onClick = {
-                                    focus.clearFocus()
-                                    keyboard?.hide()
-                                    gridExpanded = !gridExpanded
-                                    if (!gridExpanded) gridScrollTarget = selected
-                                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(if (gridExpanded) "收起 ↓" else "展开 ↑")
+                                val info = listOfNotNull(
+                                    playbackNotice.ifBlank { message }.takeIf { it.isNotBlank() },
+                                    "待传 ${unsent.size} · 待分析 $awaiting"
+                                ).joinToString("\n")
+                                Box(Modifier.fillMaxWidth().height(40.dp)) {
+                                    Text(info, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                            }
-                            LazyVerticalGrid(columns = GridCells.Adaptive(56.dp), modifier = Modifier.weight(1f).nestedScroll(gridExpansion),
-                                state = gridState, horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                items(grid, key = { it.wordId() }) { cell ->
-                                    val stage = stages[cell.wordId()] ?: "new"
-                                    val label = "#" + cell.wordId() + " " + cell.wordText() + " " + pronunciationStageLabel(stage)
-                                    PronunciationCell(cell.wordId(), stage, selected == cell.wordId(), label, !recording && !busy,
-                                        score = cell.wordScore(), word = cell.wordText()) {
-                                        select(cell.wordId())
-                                        gridExpanded = false
-                                        gridScrollTarget = cell.wordId()
-                                    }
-                                }
-                            }
+                            })
                         }
                     }
                 }
             }
         }
-    }
-    if (searchOpen) {
-        val query = searchText.trim().removePrefix("#").trim()
-        val matches = remember(active, deferred, completed, query) {
-            (active.map { PronunciationTab.TRAIN to it } +
-                deferred.map { PronunciationTab.DEFERRED to it } +
-                completed.map { PronunciationTab.ARCHIVE to it })
-                .filter { (_, word) -> query.isEmpty() || word.wordText().contains(query, ignoreCase = true) ||
-                    word.wordId().toString() == query }
-                .sortedWith(compareBy<Pair<PronunciationTab, JSONObject>> {
-                    if (it.second.wordText().equals(query, ignoreCase = true) || it.second.wordId().toString() == query) 0 else 1
-                }.thenBy { it.second.wordId() })
-        }
-        AlertDialog(onDismissRequest = { searchOpen = false }, title = { Text("搜索单词 / 编号") },
-            text = {
-                Column {
-                    OutlinedTextField(value = searchText, onValueChange = { searchText = it }, singleLine = true,
-                        label = { Text("英文单词或编号") }, modifier = Modifier.fillMaxWidth())
-                    Text("找到 " + matches.size + " 词", style = MaterialTheme.typography.labelSmall)
-                    LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                        items(matches, key = { it.second.wordId() }) { (targetTab, word) ->
-                            Row(Modifier.fillMaxWidth().clickable {
-                                searchOpen = false
-                                stopPlayback()
-                                if (tab != targetTab) switchTab(targetTab)
-                                independentRound = false; retryIds = null
-                                weakOnly = false
-                                gridExpanded = false
-                                select(word.wordId())
-                                gridScrollTarget = word.wordId()
-                            }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("#" + word.wordId() + "  " + word.wordText())
-                                    Text(targetTab.label, style = MaterialTheme.typography.labelSmall)
-                                }
-                                PronunciationBadge(root?.practiceStage(word) ?: "new", word.wordScore())
-                            }
-                            HorizontalDivider()
-                        }
-                        if (matches.isEmpty()) item { Text("没有匹配的单词") }
-                    }
-                }
-            }, confirmButton = { TextButton(onClick = { searchOpen = false }) { Text("关闭") } })
     }
     if (confirmRefill) AlertDialog(onDismissRequest = { confirmRefill = false },
         title = { Text("补充新单词？") },

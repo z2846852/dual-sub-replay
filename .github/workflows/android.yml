@@ -10,6 +10,21 @@ on:
       - 'app/src/main/java/**/DictionaryStudyPage.kt'
       - 'app/src/test/java/**/Core360LessonTest.kt'
       - 'app/src/main/java/**/Pronunciation*.kt'
+      - 'app/src/main/java/**/ExpressionPronunciation.kt'
+      - 'app/src/main/java/**/ListeningRecallCard.kt'
+      - 'app/src/main/java/**/RecallDraft.kt'
+      - 'app/src/main/java/**/ListeningGitHub.kt'
+      - 'app/src/main/java/**/ListeningSyncPolicy.kt'
+      - 'app/src/test/java/**/ListeningSyncPolicyTest.kt'
+      - 'app/src/androidTest/java/**/RecallDraftUiTest.kt'
+      - 'app/src/androidTest/java/**/PronunciationExpressionHoldUiTest.kt'
+      - 'app/src/main/java/**/GoogleWebSpeech.kt'
+      - 'app/src/test/java/**/GoogleWebSpeechTest.kt'
+      - 'app/src/main/java/**/SubtitleColors.kt'
+      - 'app/src/main/res/values*/strings_navigation.xml'
+      - 'app/src/main/res/values*/strings_subtitle_word.xml'
+      - 'app/src/main/res/values*/strings_updates.xml'
+      - 'app/src/main/res/values*/installed_version_history.xml'
       - 'app/src/test/java/**/Pronunciation*Test.kt'
       - 'app/src/androidTest/java/**/PronunciationDataTest.kt'
       - 'app/src/main/java/**/BilingualTranslateScreen.kt'
@@ -81,3 +96,14 @@ jobs:
           bash ./gradlew pixel2Api36DebugAndroidTest
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
           --no-parallel --max-workers=2 --stacktrace
+      - name: Keep emulator verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-emulator-verification
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+            app/build/outputs/managed_device_android_test_additional_output/
+          retention-days: 7
+          if-no-files-found: warn

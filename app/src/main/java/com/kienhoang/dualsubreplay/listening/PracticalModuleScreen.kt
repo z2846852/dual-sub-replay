@@ -46,6 +46,7 @@ internal fun PracticalModuleScreen(
     onReview: (String,String,Boolean) -> Unit, onSaveRaw: (PracticalTopic?,String) -> Boolean,
     onUploadRaw: (Set<String>) -> Unit, onSync: () -> Unit,
     onExistingWords: () -> Unit, onRecall: () -> Unit, onWeakness: () -> Unit, onRetest: () -> Unit,
+    onPlayContext: (VocabularyContext) -> Unit = { onPlay(it.sentence) },
 ) {
     val title = when(module) {
         "vocabulary" -> "词汇与表达"
@@ -64,12 +65,12 @@ internal fun PracticalModuleScreen(
             }) { inner ->
                 Column(Modifier.fillMaxSize().padding(inner).padding(horizontal = 12.dp).imePadding()) {
                     if (syncStatus.isNotBlank()) Text(syncStatus, style = MaterialTheme.typography.labelSmall)
-                    if (playback.error != null && playback.packId?.startsWith("practical-") == true) {
+                    if (playback.error != null && playback.packId != null) {
                         Text(playback.error.orEmpty(), color = MaterialTheme.colorScheme.error)
                         TextButton(onClick = onTryLocal) { Text("使用本机语音重试") }
                     }
                     when (module) {
-                        "vocabulary" -> PracticalVocabulary(snapshot,onPlay,onReview,onExistingWords,playback)
+                        "vocabulary" -> PracticalVocabulary(snapshot,onPlay,onReview,onExistingWords,playback,onPlayContext)
                         "reading" -> PracticalComprehension(snapshot,false,onPlay,onReview,playback)
                         "listening" -> PracticalComprehension(snapshot,true,onPlay,onReview,playback,onRecall,onWeakness,onRetest)
                         else -> SpeakingRaw(snapshot,busy,connected,onSaveRaw,onUploadRaw)
@@ -82,13 +83,14 @@ internal fun PracticalModuleScreen(
 
 @Composable
 private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
-    onReview: (String,String,Boolean)->Unit,onExistingWords: ()->Unit,playback: ListeningPlaybackState) {
+    onReview: (String,String,Boolean)->Unit,onExistingWords: ()->Unit,playback: ListeningPlaybackState,
+    onPlayContext: (VocabularyContext)->Unit) {
     var mode by remember { mutableStateOf("meaning") }
     var query by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<PracticalWord?>(null) }
     var revealed by remember { mutableStateOf(false) }
     var played by remember { mutableStateOf(false) }
-    val labels = listOf("meaning" to "看懂","audio" to "听懂","active" to "说出")
+    val labels = listOf("meaning" to "看懂","audio" to "听辨","active" to "说出")
     val due = s.content.words.filter { mode in UnifiedVocabulary.modes(it) && s.due(it.id,mode) }
     var queue by remember { mutableStateOf<List<PracticalWord>>(emptyList()) }
     var queueIndex by remember { mutableIntStateOf(0) }
@@ -99,6 +101,7 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
         } else { queue=emptyList(); selected=null }
     }
     val word = selected
+    var expandedSources by remember(word?.id) { mutableStateOf(false) }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Text("收藏词、教材词组、听力错词、口语审核统一展示；词义未整理的词只进行声音辨认，不猜含义。")
@@ -119,20 +122,50 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
                     when(mode) {
                         "meaning" -> Text(word.phrase,style=MaterialTheme.typography.headlineSmall)
                         "audio" -> {
-                            Text("先听声音，想一想是什么意思。")
+                            Text(if(word.meaning.isBlank()) "先听，辨认听到的词形。这个词的词义尚未整理。"
+                                 else "先听，判断能不能认出这个词。")
                             Button(onClick={onPlay(word.phrase); played=true}) { Text("播放 / 重听") }
                         }
                         else -> Text(word.meaning + "。试着主动说出英文。")
                     }
                     if(revealed) {
                         Text(word.phrase,style=MaterialTheme.typography.titleLarge)
-                        Text(word.meaning)
-                        Text(word.example)
-                        Text(word.translation,style=MaterialTheme.typography.bodySmall)
-                        TextButton(onClick={onPlay(word.example)}) { Text("播放例句") }
+                        Text(word.meaning.ifBlank { "词义待整理" })
+                        if (word.contexts.isEmpty() && word.example.isNotBlank()) {
+                            Text(word.example)
+                            if (word.translation.isNotBlank()) Text(word.translation,style=MaterialTheme.typography.bodySmall)
+                            TextButton(onClick={onPlay(word.example)}) { Text("朗读例句") }
+                        }
                         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick={onReview(word.id,mode,false); next()}) { Text("没掌握") }
-                            Button(onClick={onReview(word.id,mode,true); next()}) { Text("掌握（自评）") }
+                            OutlinedButton(onClick={onReview(word.id,mode,false); next()}) { Text(if(mode=="audio") "没听出" else "未通过") }
+                            Button(onClick={onReview(word.id,mode,true); next()}) { Text(when(mode) {
+                                "audio" -> "听出来（自评）"
+                                "active" -> "说出来（自评）"
+                                else -> "懂词义（自评）"
+                            }) }
+                        }
+                        if (word.contexts.isNotEmpty()) {
+                            Text("我的原句 · " + word.contexts.size,style=MaterialTheme.typography.titleMedium)
+                            word.contexts.take(if (expandedSources) word.contexts.size else 2).forEach { source ->
+                                Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                    Text(listOf(source.source,source.sourceTitle).filter { it.isNotBlank() }.joinToString(" · "),
+                                        style=MaterialTheme.typography.labelMedium)
+                                    if (source.hasOriginalClip) Text(
+                                        (source.startMs / 1000.0).toString()+"–"+(source.endMs / 1000.0)+" 秒 · 原声请从原收藏词卡播放",
+                                        style=MaterialTheme.typography.labelSmall)
+                                    Text(source.sentence)
+                                    if (source.translation.isNotBlank()) Text(source.translation,style=MaterialTheme.typography.bodySmall)
+                                    if (source.meaningHint.isNotBlank()) Text("收藏时词条释义（未核验）："+source.meaningHint,
+                                        style=MaterialTheme.typography.bodySmall)
+                                    TextButton(onClick={onPlayContext(source)}) {
+                                        Text("朗读本句（非原片音轨）")
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
+                            if (word.contexts.size>2) TextButton(onClick={expandedSources=!expandedSources}) {
+                                Text(if(expandedSources) "收起" else "展开全部 "+word.contexts.size+" 句")
+                            }
                         }
                     } else Button(enabled=mode!="audio" || (played && playback.packId=="practical-"+practicalDigest(word.phrase).take(16) && playback.finished && playback.error==null),onClick={revealed=true}) { Text("显示答案") }
                     TextButton(onClick={next()}) { Text("跳过，不计成绩") }
@@ -145,7 +178,8 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
                 singleLine=true,modifier=Modifier.fillMaxWidth())
             if(s.content.words.isEmpty()) Text("暂无个性化词组，请同步 English。")
         }
-        items(s.content.words.filter { query.isBlank() || (it.phrase+" "+it.meaning+" "+it.category+" "+it.scene).contains(query,true) },
+        items(s.content.words.filter { query.isBlank() || (it.phrase+" "+it.meaning+" "+it.category+" "+it.scene).contains(query,true) ||
+            it.contexts.any { source -> (source.sentence+" "+source.translation+" "+source.sourceTitle+" "+source.meaningHint).contains(query,true) } },
             key={it.id}) { entry ->
             Column(Modifier.fillMaxWidth().clickable { queue=emptyList();if(mode !in UnifiedVocabulary.modes(entry)) mode="audio";choose(entry) }.padding(vertical=6.dp)) {
                 Text(entry.phrase,style=MaterialTheme.typography.titleMedium)
@@ -153,6 +187,7 @@ private fun PracticalVocabulary(s: PracticalSnapshot,onPlay: (String)->Unit,
                     label + if(id !in UnifiedVocabulary.modes(entry)) "待整理" else if(s.state(entry.id,id)==null) "未练" else if(s.due(entry.id,id)) "到期" else "已安排"
                 },style=MaterialTheme.typography.labelSmall)
                 Text(entry.meaning.ifBlank { "词义待整理 · "+entry.example },style=MaterialTheme.typography.bodySmall)
+                if(entry.contexts.size>1) Text("我的原句 · "+entry.contexts.size,style=MaterialTheme.typography.labelSmall)
             }
             HorizontalDivider()
         }

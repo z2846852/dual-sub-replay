@@ -58,3 +58,8 @@ internal data class ListeningSeriesEpisode(
 
 /** A separate pack namespace ensures the sitcom never appears in normal CEFR drills. */
 internal const val SITCOM_PACK_KIND = "series_2_broke_girls"
+
+/** Season derives from the stable cached part ID rather than a resettable screen default. */
+internal fun seasonForListeningPart(id: String?): Int? =
+    id?.let { Regex("^2bg-s([0-9]{2})(?:-|e|$)").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+        ?.takeIf { it in 1..6 }

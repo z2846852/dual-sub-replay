@@ -164,6 +164,7 @@ val RESETTABLE_SETTING_KEYS =
         "tap_bar_copy",
         "tap_bar_translate",
         "tap_bar_pronounce",
+        "tap_bar_save",
         "tap_bar_anki",
         "tap_bar_google_translate",
         "font_scale",

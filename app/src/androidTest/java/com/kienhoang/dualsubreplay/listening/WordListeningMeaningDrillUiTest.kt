@@ -114,4 +114,36 @@ class WordListeningMeaningDrillUiTest {
         compose.waitUntil(timeoutMillis = 5_000) { played.size >= 2 }
         compose.runOnIdle { assertEquals(listOf("help", "hear"), played) }
     }
+    @Test fun failedAudioKeepsDraftAndOnlySuccessfulRetryUnlocksChoices() {
+        val q = WordListeningQuestion("help", "Assist", null, listOf("Leave", "Assist", "Move", "Own"))
+        val completions = java.util.concurrent.CopyOnWriteArrayList<(Boolean) -> Unit>()
+        var saved: WordDrillAttempt? = null
+        compose.setContent {
+            DualSubTheme {
+                WordListeningMeaningDrill(q, Modifier.fillMaxSize(), definitionFor = { null },
+                    onAttemptChanged = { saved = it },
+                    playReference = { _, completed -> completions.add(completed) }, onNext = {})
+            }
+        }
+        compose.waitUntil(timeoutMillis = 5_000) { completions.size == 1 }
+        compose.onNodeWithTag("word_drill_input").performTextReplacement("help")
+        compose.runOnIdle {
+            assertEquals("help", saved?.typed)
+            assertEquals(false, saved?.state?.recalled)
+            completions[0](false)
+        }
+        compose.onNodeWithText("音频没播出来，点「重听」再试；已输入的文字会保留。").assertExists()
+        compose.onNodeWithTag("word_drill_option_1").assertDoesNotExist()
+        compose.onNodeWithTag("word_drill_listen").performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { completions.size == 2 }
+        compose.runOnIdle {
+            // A delayed completion from an old attempt cannot mark the new playback as heard.
+            completions[0](true)
+            assertEquals(false, saved?.state?.recalled)
+            completions[1](true)
+        }
+        compose.onNodeWithTag("word_drill_option_1").assertExists()
+        compose.runOnIdle { assertEquals(true, saved?.state?.recalled) }
+    }
+
 }

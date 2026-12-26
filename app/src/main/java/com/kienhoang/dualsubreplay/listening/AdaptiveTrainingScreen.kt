@@ -55,6 +55,11 @@ internal fun AdaptiveTrainingScreen(
                     }
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)) {
                         Text((index+1).toString()+"/"+queue.size+" · "+task.title,style=MaterialTheme.typography.titleMedium)
+                        if (task.mode in setOf("reading", "meaning_listening")) {
+                            Text(if (task.seenBefore) "已练过的场景 · 本次仅作复练"
+                                else "阅读与听力共用同一题材 · 不当作陌生能力测验",
+                                style = MaterialTheme.typography.labelSmall)
+                        }
                         Text(task.prompt)
                         if(task.context.isNotBlank()) Text(task.context)
                         if(task.audio.isNotBlank()) {

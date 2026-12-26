@@ -2,6 +2,15 @@ package com.kienhoang.dualsubreplay.listening
 
 /** Raw attempts are retained; the reviewed upload only sends the IDs approved at confirmation. */
 internal object ListeningSyncPolicy {
+    const val RETRY_AFTER_FAILURE_MS = 5 * 60 * 1000L
+
+    /** Success, not launch/attempt, consumes a daily sync; manual refresh can retry sooner. */
+    fun dailySyncDue(today: String, successDay: String?, lastFailedAt: Long, now: Long, automatic: Boolean): Boolean {
+        if (successDay == today) return false
+        val elapsed = now - lastFailedAt
+        return !automatic || lastFailedAt <= 0 || elapsed < 0 || elapsed >= RETRY_AFTER_FAILURE_MS
+    }
+
     fun mayUpload(synced: Boolean): Boolean = !synced
 
     /** A rapid repeat of an unchanged answer is not a new independent attempt. */

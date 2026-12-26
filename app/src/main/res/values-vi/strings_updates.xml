@@ -41,4 +41,5 @@
     <string name="updates_security_details">Đã sửa những gì</string>
     <string name="updates_download_details">%1$s / %2$s · %3$s/giây</string>
     <string name="updates_download_unknown_size">Đã tải %1$s · %2$s/giây</string>
+    <string name="updates_original_play_store_note">Trang trên Google Play là ứng dụng của dự án gốc, không phải bản fork này.</string>
 </resources>

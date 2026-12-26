@@ -112,7 +112,7 @@ internal fun ListeningScreen(
     val playback by ListeningPlayback.state.collectAsStateWithLifecycle()
     var currentId by com.kienhoang.dualsubreplay.ui.rememberReplayPage("listening.pack")
     var sitcomMode by com.kienhoang.dualsubreplay.ui.rememberReplayFlag("listening.sitcom")
-    var sitcomSeason by remember { mutableStateOf(1) }
+    var sitcomSeason by remember { mutableStateOf(seasonForListeningPart(currentId) ?: 1) }
     var weaknessOpen by remember { mutableStateOf(startInReview) }
     val fastReview = startInReview && weaknessOpen
     val activePersonalIds by produceState(emptySet<String>(), state.packs, state.recallRevision) {
@@ -195,6 +195,7 @@ internal fun ListeningScreen(
         overviewOpen = false
         if (target != null) {
             sitcomMode = target.kind == SITCOM_PACK_KIND
+            if (sitcomMode) seasonForListeningPart(target.id)?.let { sitcomSeason = it }
             currentId = target.id
             recallMode = true
             recallIndex = store.recallPosition(target)
@@ -208,6 +209,7 @@ internal fun ListeningScreen(
     LaunchedEffect(startInRecall, pack?.id) {
         if (startInRecall && pack != null && !initialRecallPlayed && pack.lines.isNotEmpty()) {
             initialRecallPlayed = true
+            recallMode = true
             val resume = store.recallPosition(pack).coerceIn(pack.lines.indices)
             recallIndex = resume
             ListeningPlayback.start(ctx, pack, resume, oneShot = true)
@@ -407,7 +409,7 @@ internal fun ListeningScreen(
 
                                 fun playLine(i: Int) {
                                     if (i == pack.lines.size && nextSeriesPack != null) {
-                                        sitcomSeason = nextSeriesPack.id.substringAfter("2bg-s").take(2).toInt()
+                                        seasonForListeningPart(nextSeriesPack.id)?.let { sitcomSeason = it }
                                         currentId = nextSeriesPack.id
                                         recallIndex = store.recallPosition(nextSeriesPack)
                                         store.setRecallPosition(nextSeriesPack, recallIndex)
@@ -466,9 +468,7 @@ internal fun ListeningScreen(
                                     onHint = { level ->
                                         store.setRecallHint(pack, pack.lines[recallIndex], level)
                                     },
-                                    onSaveDraft = { answer ->
-                                        store.saveRecallDraft(pack, pack.lines[recallIndex], answer)
-                                    },
+                                    onSaveDraft = store::saveRecallDraft,
                                     onSaveInsight = { category, note, observed ->
                                         store.saveRecallInsight(
                                             pack,
@@ -1126,6 +1126,14 @@ internal fun ListeningScreen(
     val activeModule = practicalModule
     if (activeModule != null) {
         val snapshot = remember(state) { store.practicalSnapshot() }
+        fun playPracticalText(text: String) {
+            val chunks = practicalAudioChunks(text)
+            if (chunks.isNotEmpty()) {
+                val practice = ListeningPack("practical-" + practicalDigest(text).take(16),"实用英语","A2",
+                    chunks.mapIndexed { i,chunk -> ListeningLine("line-" + i,"A",chunk,"") })
+                ListeningPlayback.start(ctx,practice,0,oneShot = chunks.size == 1)
+            }
+        }
         PracticalModuleScreen(
             module = activeModule,
             snapshot = snapshot,
@@ -1133,13 +1141,12 @@ internal fun ListeningScreen(
             connected = connected,
             syncStatus = message,
             onClose = { ListeningPlayback.stop(ctx); practicalModule = null },
-            onPlay = { text ->
-                val chunks = practicalAudioChunks(text)
-                if (chunks.isNotEmpty()) {
-                    val practice = ListeningPack("practical-" + practicalDigest(text).take(16),"实用英语","A2",
-                        chunks.mapIndexed { i,chunk -> ListeningLine("line-" + i,"A",chunk,"") })
-                    ListeningPlayback.start(ctx,practice,0,oneShot = chunks.size == 1)
-                }
+            onPlay = { text -> playPracticalText(text) },
+            onPlayContext = { source ->
+                val pack = source.packId.takeIf { it.isNotBlank() }?.let { id -> state.packs.firstOrNull { it.id==id } }
+                val line = pack?.lines?.indexOfFirst { it.id==source.lineId && it.en==source.sentence } ?: -1
+                if(pack!=null && line>=0) ListeningPlayback.start(ctx,pack,line,oneShot = true)
+                else playPracticalText(source.sentence)
             },
             onTryLocal = { ListeningPlayback.tryLocal(ctx) },
             playback = playback,

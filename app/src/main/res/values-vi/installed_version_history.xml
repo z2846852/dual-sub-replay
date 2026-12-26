@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="updates_installed_history">Trước: %1$s · Hiện tại: %2$s</string>
+    <string name="updates_history_unknown">Chưa ghi nhận</string>
+</resources>

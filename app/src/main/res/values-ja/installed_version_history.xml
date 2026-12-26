@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="updates_installed_history">前回：%1$s · 現在：%2$s</string>
+    <string name="updates_history_unknown">未記録</string>
+</resources>

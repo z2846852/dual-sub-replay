@@ -5,7 +5,8 @@ import org.json.JSONObject
 import java.security.MessageDigest
 
 internal data class PracticalWord(val id: String, val phrase: String, val meaning: String,
-    val example: String, val translation: String, val category: String, val scene: String)
+    val example: String, val translation: String, val category: String, val scene: String,
+    val contexts: List<VocabularyContext> = emptyList())
 internal data class PracticalReading(val id: String, val title: String, val scene: String,
     val text: String, val question: String, val options: List<String>, val correct: Int,
     val explanation: String, val vocabularyIds: List<String>)

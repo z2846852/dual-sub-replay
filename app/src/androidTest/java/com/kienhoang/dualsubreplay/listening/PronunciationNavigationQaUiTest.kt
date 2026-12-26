@@ -1,0 +1,93 @@
+package com.kienhoang.dualsubreplay.listening
+
+import android.content.Context
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import com.kienhoang.dualsubreplay.ui.saveUiEvidence
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** Real shared word/expression entry point with isolated synthetic stores only. */
+class PronunciationNavigationQaUiTest {
+    @get:Rule val compose = createComposeRule()
+    @get:Rule val temp = TemporaryFolder()
+
+    @Test fun focusOverviewAndCrossTypeReturnKeepStableIdsAndDoNotAwardPractice() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        // These are isolated test-device preferences, not any user's account.
+        context.getSharedPreferences("pronunciation_v1_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("reference", false).commit()
+        context.getSharedPreferences("expression_pronunciation_v1_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("reference", false).commit()
+        val words = PronunciationStore.isolated(temp.newFolder("words"), core360Roster())
+        val expressions = PronunciationStore.isolatedExpressions(temp.newFolder("expressions"))
+        val short = "I can make it."
+        val long = "She took a moment and explained what had happened, then asked us to wait until the next train arrived. ".repeat(4).trim()
+        expressions.mergeExpressions((1..50).map { number ->
+            ExpressionPrompt("E" + number.toString().padStart(6, '0'),
+                if (number % 2 == 0) "sentence" else "phrase",
+                when (number) { 1 -> short; 2 -> long; else -> "Synthetic expression number $number." })
+        })
+        val originalWords = words.snapshot().toString()
+        val originalExpressions = expressions.snapshot().toString()
+        compose.setContent {
+            MaterialTheme {
+                PronunciationPoolDialog(wordStoreOverride = words, expressionStoreOverride = expressions,
+                    initialRoute = PronunciationPromptKey(false, 1), onClose = {})
+            }
+        }
+        fun waitTag(tag: String) = compose.waitUntil(timeoutMillis = 8_000) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        }
+        fun focus(number: String, text: String, holdTag: String) {
+            compose.waitUntil(timeoutMillis = 8_000) {
+                compose.onAllNodes(hasTestTag("pronunciation_focus_number") and hasText(number))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("pronunciation_focus_number").assertTextEquals(number)
+            compose.onNodeWithTag("pronunciation_focus_prompt").assertTextEquals(text)
+            compose.onNodeWithTag(holdTag).assertIsDisplayed()
+            compose.onNodeWithTag("pronunciation_overview").assertDoesNotExist()
+        }
+        fun openOverview() {
+            compose.onNodeWithTag("pronunciation_open_overview").performClick()
+            waitTag("pronunciation_overview")
+        }
+
+        focus("1", "driver", "pronunciation_record_hold")
+        saveUiEvidence("replay-pronunciation-focus-word")
+        openOverview()
+        waitTag("pronunciation_overview_1")
+        compose.onNodeWithTag("pronunciation_overview_1").assertIsDisplayed()
+        saveUiEvidence("replay-pronunciation-overview-words")
+        compose.onNodeWithText("到表达").performClick()
+        waitTag("pronunciation_overview_E1")
+        compose.onNodeWithTag("pronunciation_overview_E1").assertIsDisplayed()
+        saveUiEvidence("replay-pronunciation-overview-expressions")
+        compose.onNodeWithTag("pronunciation_overview_E1").performClick()
+        focus("E1", short, "expression_record_hold")
+        val firstBounds = compose.onNodeWithTag("expression_record_hold").fetchSemanticsNode().boundsInRoot
+        saveUiEvidence("replay-pronunciation-focus-expression")
+        compose.onNodeWithText("下一条").performClick()
+        focus("E2", long, "expression_record_hold")
+        val longBounds = compose.onNodeWithTag("expression_record_hold").fetchSemanticsNode().boundsInRoot
+        assertEquals("Short and long sentence must share the same anchored controls", firstBounds, longBounds)
+        saveUiEvidence("replay-pronunciation-focus-long")
+        openOverview()
+        compose.onNodeWithTag("pronunciation_overview_close").performClick()
+        focus("E2", long, "expression_record_hold")
+        openOverview()
+        compose.onNodeWithText("到开头").performClick()
+        waitTag("pronunciation_overview_1")
+        compose.onNodeWithTag("pronunciation_overview_1").performClick()
+        focus("1", "driver", "pronunciation_record_hold")
+
+        // Navigation and inspecting a prompt are not practice or completion.
+        assertEquals(originalWords, words.snapshot().toString())
+        assertEquals(originalExpressions, expressions.snapshot().toString())
+    }
+}

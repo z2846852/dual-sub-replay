@@ -11,7 +11,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,25 +45,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** An independent catalog and attempt store, sharing only the verified WAV transport. */
-@Composable
-internal fun ExpressionPronunciationDialog(onBackToWords: () -> Unit, onClose: () -> Unit) {
-    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    var store by remember { mutableStateOf<PronunciationStore?>(null) }
-    var failure by remember { mutableStateOf(false) }
-    LaunchedEffect(context) {
-        try { store = withContext(Dispatchers.IO) { PronunciationStore.openExpressions(context) } }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { failure = true }
-    }
-    val opened = store
-    if (opened != null) ExpressionPronunciationScreen(opened, onBackToWords, onClose)
-    else AlertDialog(onDismissRequest = onBackToWords,
-        title = { Text(if (failure) "表达练习记录读取失败" else "正在读取表达练习") },
-        text = { Text("原有单词、表达编号和录音不会重置。") },
-        confirmButton = { TextButton(onClick = onBackToWords) { Text("返回单词") } })
-}
-
 @Composable
 private fun ExpressionResult(result: JSONObject?, compact: Boolean = false) {
     if (result == null) return
@@ -93,20 +73,33 @@ internal fun ExpressionCaptureLayout(
     controls: @Composable ColumnScope.() -> Unit,
 ) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp), content = details)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp), content = controls)
     }
 }
 
 @Composable
-internal fun ExpressionRecordingMeter(recording: Boolean, levels: List<Float>) {
+internal fun ExpressionRecordingMeter(recording: Boolean, levels: List<Float>, maxSeconds: Int = EXPRESSION_RECORD_SECONDS) {
     // Reserve the same space even while idle. Inserting/removing a waveform above the
     // held button was moving its hit bounds during an in-flight pointer gesture.
     val colors = MaterialTheme.colorScheme
+    var elapsed by remember { mutableIntStateOf(0) }
+    LaunchedEffect(recording) {
+        elapsed = 0
+        if (recording) {
+            val started = android.os.SystemClock.elapsedRealtime()
+            while (elapsed < maxSeconds) {
+                delay(200)
+                elapsed = ((android.os.SystemClock.elapsedRealtime() - started) / 1000).toInt()
+                    .coerceAtMost(maxSeconds)
+            }
+        }
+    }
     Row(Modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (recording) "录音中" else "麦克风", style = MaterialTheme.typography.labelSmall,
+        Text(if (recording) "录音 $elapsed/${maxSeconds}秒" else "限时 ${maxSeconds}秒",
+            modifier = Modifier.width(95.dp), style = MaterialTheme.typography.labelSmall,
             color = if (recording) colors.primary else colors.onSurfaceVariant)
         Canvas(Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = "实时录音音量" }) {
             val step = size.width / levels.size.coerceAtLeast(1)
@@ -122,16 +115,19 @@ internal fun ExpressionRecordingMeter(recording: Boolean, levels: List<Float>) {
 }
 
 @Composable
-private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWords: () -> Unit, onClose: () -> Unit) {
+internal fun ExpressionPronunciationScreen(
+    store: PronunciationStore, onOverview: (PronunciationPromptKey?) -> Unit, onClose: () -> Unit,
+    requestedId: Int? = null, requestSerial: Int = 0,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val cloud = remember(context) { PronunciationCloud(context) }
     val voice = remember(context) { ListeningNaturalVoice(context) }
     val prefs = remember(context) { context.getSharedPreferences("expression_pronunciation_v1_settings", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
     var root by remember(store) { mutableStateOf<JSONObject?>(null) }
-    var selected by remember { mutableIntStateOf(prefs.getInt("selected", 1)) }
+    var selected by remember { mutableIntStateOf(requestedId ?: prefs.getInt("selected", 1)) }
+    var appliedRequest by remember { mutableIntStateOf(-1) }
     var autoReference by remember { mutableStateOf(prefs.getBoolean("reference", false)) }
     var recording by remember { mutableStateOf(false) }
     var recordJob by remember { mutableStateOf<Job?>(null) }
@@ -147,6 +143,7 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
     var uploadReview by remember { mutableStateOf(false) }
     var excluded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var history by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
     var deleteDraft by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
     LaunchedEffect(store) {
@@ -165,7 +162,6 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
     val awaiting = remember(allAttempts, uploaded) {
         allAttempts.count { (_, a) -> a.optString("batch_id") in uploaded && a.optJSONObject("result") == null }
     }
-    val recordedCount = prompts.count { it.latest() != null }
 
     fun stopPlayback() {
         voiceJob?.cancel()
@@ -232,11 +228,21 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
         prefs.edit().putInt("selected", selected).apply()
     }
 
+    LaunchedEffect(view != null, requestedId, requestSerial) {
+        if (view == null) return@LaunchedEffect
+        requestedId?.let { id ->
+            prompts.firstOrNull { it.wordId() == id }?.let {
+                select(it)
+                prefs.edit().putInt("selected", id).apply()
+            }
+        }
+        appliedRequest = requestSerial
+    }
+
     fun move(delta: Int) {
         val index = prompts.indexOfFirst { it.wordId() == current?.wordId() }
         val next = prompts.getOrNull(index + delta) ?: return
         select(next)
-        scope.launch { listState.scrollToItem(index + delta) }
     }
 
     fun playFile(file: File, reference: JSONObject? = null) {
@@ -290,8 +296,9 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
         playFile(store.audioFile(attempt.getString("attempt_id")))
     }
 
-    LaunchedEffect(current?.wordId(), autoReference) {
-        if (autoReference && current != null && !busy && !recording) playReference(current)
+    LaunchedEffect(current?.wordId(), autoReference, requestedId, requestSerial, appliedRequest) {
+        if (autoReference && current != null && !busy && !recording &&
+            (requestedId == null || appliedRequest == requestSerial)) playReference(current)
     }
 
     fun setAutoReference(enabled: Boolean) {
@@ -318,7 +325,7 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
             try {
                 val wav = recordPronunciation(token, EXPRESSION_RECORD_SECONDS) { level -> levels = levels.drop(1) + level }
                 // Unlike a short isolated word, a sentence must not silently save a truncated take.
-                require(wav.size < store.audioByteLimit) { "达到 20 秒上限，请缩短停顿并重录" }
+                require(wav.size < store.audioByteLimit) { "达到 20 秒上限，本次未保存，原录音保留。请缩短停顿并重录" }
                 while (!token.get()) delay(20)
                 currentCoroutineContext().ensureActive()
                 if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
@@ -326,7 +333,7 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
                     currentCoroutineContext().ensureActive()
                     store.addAttempt(id, "", hadReference, wav, false)
                 }
-                message = (if (willReplace) "已替换待上传录音 #" else "已保存 #") + prompt.wordId() +
+                message = (if (willReplace) "已替换待上传录音 E" else "已保存 E") + prompt.wordId() +
                     if (hadReference) " · 跟读" else " · 盲读"
                 saved = true
             } catch (e: CancellationException) { throw e }
@@ -337,7 +344,6 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
                 val next = prompts.getOrNull(index + 1)
                 if (next != null && index >= 0) {
                     select(next)
-                    listState.scrollToItem(index + 1)
                 } else message += " · 已到题库末尾"
             }
         }
@@ -350,44 +356,31 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
     Dialog(onDismissRequest = { if (!busy && !recording) onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)) {
         Scaffold(topBar = {
-            Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("发音消消乐", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    TextButton(enabled = !busy && !recording, onClick = { syncCatalog() }) { Text("同步题库") }
-                    TextButton(enabled = !recording && (!busy || exchangeJob != null),
-                        onClick = { if (busy) exchangeJob?.cancel() else onClose() }) { Text(if (busy) "停止" else "返回") }
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("发音消消乐", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(enabled = !busy && !recording, onClick = {
+                    stopPlayback()
+                    onOverview(current?.let { PronunciationPromptKey(true, it.wordId()) })
+                }, modifier = Modifier.testTag("pronunciation_open_overview")) { Text("总览") }
+                Box {
+                    TextButton(enabled = !busy && !recording, onClick = { more = true }) { Text("更多") }
+                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                        DropdownMenuItem(text = { Text("自动朗读：" + if (autoReference) "开" else "关") },
+                            onClick = { more = false; setAutoReference(!autoReference) })
+                        DropdownMenuItem(text = { Text("同步题库") }, onClick = { more = false; syncCatalog() })
+                        DropdownMenuItem(text = { Text("上传 (${pending.size})") }, enabled = pending.isNotEmpty(),
+                            onClick = { more = false; stopPlayback(); excluded = emptySet(); uploadReview = true })
+                        DropdownMenuItem(text = { Text("同步分析 ($awaiting)") }, enabled = uploaded.isNotEmpty(),
+                            onClick = { more = false; runExchange("正在同步表达分析…") { cloud.pull(store) } })
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(selected = false, enabled = !busy && !recording, onClick = {
-                        stopPlayback(); onBackToWords()
-                    }, label = { Text("单词") })
-                    FilterChip(selected = true, onClick = {}, label = { Text("句子 / 短语") })
-                    Spacer(Modifier.weight(1f))
-                    Text("已录 " + recordedCount + "/" + prompts.size, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }, bottomBar = {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("待传 " + pending.size + " · 待分析 " + awaiting, style = MaterialTheme.typography.labelMedium)
-                // Keep the available card height stable while starting/stopping the microphone.
-                Box(Modifier.fillMaxWidth().height(40.dp)) {
-                    val status = listOf(message, playbackMessage).filter { it.isNotBlank() }.joinToString("\n")
-                    Text(status, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        stopPlayback()
-                        excluded = emptySet()
-                        uploadReview = true
-                    }, enabled = !busy && !recording && pending.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("上传") }
-                    OutlinedButton(onClick = { runExchange("正在同步表达分析…") { cloud.pull(store) } },
-                        enabled = !busy && !recording && uploaded.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("同步分析") }
-                }
+                TextButton(enabled = !recording && (!busy || exchangeJob != null),
+                    onClick = { if (busy) exchangeJob?.cancel() else onClose() }) { Text(if (busy) "停止" else "返回") }
             }
         }) { padding ->
-            BoxWithConstraints(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
+            Column(Modifier.fillMaxSize().padding(padding).navigationBarsPadding().padding(horizontal = 16.dp)) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (view == null || current == null) {
                     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -398,34 +391,38 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
                         }
                     }
                 } else {
-                    val cardLimit = (maxHeight - 104.dp).coerceAtLeast(maxHeight * .62f)
                     val latest = current.latest()
                     val result = latest?.optJSONObject("result")
                     val recent = heardRecentReference(System.currentTimeMillis(), prefs.getLong("reference_at_" + current.expressionId(), 0))
                     val index = prompts.indexOfFirst { it.wordId() == current.wordId() }
-                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(Modifier.fillMaxWidth().heightIn(max = cardLimit),
-                            shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-                            ExpressionCaptureLayout(Modifier.padding(12.dp), details = {
+                    var showDetails by remember(current.wordId()) { mutableStateOf(false) }
+                    Surface(Modifier.fillMaxSize().testTag("pronunciation_focus"), color = MaterialTheme.colorScheme.background) {
+                            ExpressionCaptureLayout(Modifier.fillMaxSize().padding(14.dp), details = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("#" + current.wordId() + if (current.expressionType() == "phrase") " · 短语" else " · 句子",
-                                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                                    Text(PronunciationPromptKey(true, current.wordId()).label,
+                                        modifier = Modifier.weight(1f).testTag("pronunciation_focus_number"), style = MaterialTheme.typography.labelLarge)
                                     PronunciationBadge(view.attemptStatus(latest), result?.numericPronunciationScore())
                                     TextButton(onClick = { history = true }, enabled = !busy && !recording && current.attempts().isNotEmpty()) {
                                         Text("历史 " + current.attempts().size)
                                     }
                                 }
-                                Text(current.wordText(), style = MaterialTheme.typography.headlineSmall)
+                                Text(current.wordText(), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("pronunciation_focus_prompt"))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (recent) "刚听过示范 · 跟读" else "未听示范 · 盲读",
+                                        style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                    TextButton(enabled = !busy && !recording, onClick = { setAutoReference(!autoReference) }) {
+                                        Text(if (autoReference) "自动示范开" else "自动示范关")
+                                    }
+                                }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    FilterChip(selected = autoReference, enabled = !busy && !recording,
-                                        onClick = { setAutoReference(!autoReference) },
-                                        label = { Text(if (autoReference) "自动朗读：开" else "自动朗读：关") })
                                     TextButton(enabled = !busy && !recording, onClick = {
                                         if (playing) stopPlayback() else playReference(current)
-                                    }) { Text(if (playing) "停止播放" else "示范") }
+                                    }) { Text(if (playing) "停止播放" else "听示范") }
                                     if (latest != null) TextButton(enabled = !busy && !recording, onClick = {
                                         playAttempt(latest)
-                                    }) { Text("回听") }
+                                    }) { Text("回听原音") }
+                                    if (result != null) TextButton(enabled = !busy && !recording,
+                                        onClick = { showDetails = !showDetails }) { Text(if (showDetails) "收起详情" else "详情") }
                                 }
                                 if (latest?.isExpressionDraft() == true) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -437,12 +434,10 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
                                         }) { Text("删除") }
                                     }
                                 }
-                                Text(if (recent) "听过本题示范 · 本次按跟读记录" else "未听本题示范 · 本次按盲读记录",
-                                    style = MaterialTheme.typography.labelSmall)
                                 if (latest != null) {
                                     Text(if (latest.optBoolean("reference_played")) "上次录音 · 跟读" else "上次录音 · 盲读",
                                         style = MaterialTheme.typography.labelSmall)
-                                    ExpressionResult(result, compact = true)
+                                    if (showDetails) ExpressionResult(result, compact = true)
                                 }
                             }, controls = {
                                 HoldPronunciationButton(
@@ -461,7 +456,7 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
                                     onCancel = { token ->
                                         if (stopToken === token) abortCapture("触控已取消，录音未保存，请重新按住。")
                                     },
-                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("expression_record_hold"),
+                                    modifier = Modifier.fillMaxWidth().height(52.dp).testTag("expression_record_hold"),
                                 )
                                 ExpressionRecordingMeter(recording, levels)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -470,33 +465,20 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
                                     OutlinedButton(enabled = !busy && (recording || index < prompts.lastIndex), modifier = Modifier.weight(1f),
                                         onClick = { if (recording) abortCapture() else move(1) }) { Text(if (recording) "取消" else "下一条") }
                                 }
-                            })
-                        }
-                        LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items(prompts, key = { it.wordId() }) { prompt ->
-                                val latestAttempt = prompt.latest()
-                                val isSelected = current.wordId() == prompt.wordId()
-                                Surface(shape = RoundedCornerShape(10.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.fillMaxWidth().clickable(enabled = !busy && !recording, role = Role.Button) { select(prompt) }) {
-                                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(prompt.wordId().toString(), modifier = Modifier.widthIn(min = 24.dp),
-                                            style = MaterialTheme.typography.labelLarge)
-                                        Text(prompt.wordText(), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                        PronunciationBadge(view.attemptStatus(latestAttempt), latestAttempt?.optJSONObject("result")?.numericPronunciationScore())
-                                    }
+                                val status = listOf(message, playbackMessage, "待传 ${pending.size} · 待分析 $awaiting")
+                                    .filter { it.isNotBlank() }.joinToString("\n")
+                                Box(Modifier.fillMaxWidth().height(40.dp)) {
+                                    Text(status, modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                        style = MaterialTheme.typography.labelSmall)
                                 }
-                            }
-                        }
+                            })
                     }
                 }
             }
         }
     }
     if (history && current != null && view != null) AlertDialog(onDismissRequest = { history = false; stopPlayback() },
-        title = { Text("#" + current.wordId() + " · 朗读历史") },
+        title = { Text(PronunciationPromptKey(true, current.wordId()).label + " · 朗读历史") },
         text = {
             LazyColumn(Modifier.heightIn(max = 440.dp)) {
                 items(current.attempts().asReversed(), key = { it.getString("attempt_id") }) { attempt ->
@@ -542,7 +524,7 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
                                     excluded = if (check) excluded - group else excluded + group
                                 })
                                 Column(Modifier.weight(1f)) {
-                                    Text("#" + prompt.wordId() + " · " + if (attempt.optBoolean("reference_played")) "跟读" else "盲读")
+                                    Text(PronunciationPromptKey(true, prompt.wordId()).label + " · " + if (attempt.optBoolean("reference_played")) "跟读" else "盲读")
                                     Text(prompt.wordText(), style = MaterialTheme.typography.bodySmall)
                                 }
                                 Column {
@@ -574,14 +556,14 @@ private fun ExpressionPronunciationScreen(store: PronunciationStore, onBackToWor
     }
     deleteDraft?.let { (number, attemptId) ->
         AlertDialog(onDismissRequest = { deleteDraft = null },
-            title = { Text("删除 #" + number + " 的本机录音？") },
+            title = { Text("删除 E" + number + " 的本机录音？") },
             text = { Text("此录音尚未进入上传批次。删除后不会上传，也不能回听；其他已上传的评分和历史保留。") },
             confirmButton = {
                 TextButton(enabled = !busy && !recording, onClick = {
                     deleteDraft = null
                     runExchange("正在删除本机草稿…") {
                         val removed = withContext(Dispatchers.IO) { store.deleteExpressionDraft(attemptId) }
-                        if (removed) "已删除 #" + number + " 的草稿" else "已移除草稿；本机文件清理未完成"
+                        if (removed) "已删除 E" + number + " 的草稿" else "已移除草稿；本机文件清理未完成"
                     }
                 }) { Text("确认删除") }
             }, dismissButton = { TextButton(onClick = { deleteDraft = null }) { Text("取消") } })

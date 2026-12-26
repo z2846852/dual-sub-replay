@@ -263,13 +263,14 @@ private fun Core360LessonPage(
         // Back, grid and historical browsing never replace the saved point of progress.
         if (word != resume) { jump(roster.indexOf(resume)); return }
         if (unavailableOrRevealed) {
-            val next = ((index + 1)..roster.lastIndex).firstOrNull { !completed(roster[it]) } ?: return
-            resume = roster[next]
+            val pending = core360NextPending(roster, index, ::completed) ?: return
+            resume = pending
             prefs.edit().putString("resume_cursor_v2", resume).apply()
-            jump(next)
+            jump(roster.indexOf(pending))
         }
     }
     fun save(q: WordListeningQuestion, answer: WordDrillAttempt) {
+        val completedAt = System.currentTimeMillis()
         val previouslyCompleted = completed(word)
         cursor = word
         records[word] = q to answer
@@ -280,10 +281,10 @@ private fun Core360LessonPage(
             .putString(attemptKey(word), answer.encode(q)).apply {
                 if (completed(word)) {
                     if (!previouslyCompleted || !prefs.contains("completed_at:" + word))
-                        putLong("completed_at:" + word, System.currentTimeMillis())
+                        putLong("completed_at:" + word, completedAt)
                 } else remove("completed_at:" + word)
             }.apply()
-        if (!previouslyCompleted && completed(word)) scope.launch(Dispatchers.IO) { store.recordCore360Practice(word) }
+        if (!previouslyCompleted && completed(word)) scope.launch(Dispatchers.IO) { store.recordCore360Practice(word, completedAt) }
     }
     val green = roster.count { status(it) == Core360Status.GREEN }
     val red = roster.count { status(it) == Core360Status.RED }
@@ -315,7 +316,7 @@ private fun Core360LessonPage(
                 Text("该词的离线词条尚未同步。")
                 Row {
                     TextButton(enabled = index > 0, onClick = { jump(index - 1) }) { Text("上一词") }
-                    TextButton(enabled = index < roster.lastIndex || reviewing,
+                    TextButton(enabled = reviewing || core360NextPending(roster, index, ::completed) != null,
                         onClick = { continueFrom(unavailableOrRevealed = true) }) { Text(if (reviewing) "回到续做" else "下一词") }
                 }
                 progress()

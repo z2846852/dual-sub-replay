@@ -8,6 +8,7 @@ import android.util.Base64
 import com.kienhoang.dualsubreplay.data.KnownWordArchive
 import com.kienhoang.dualsubreplay.data.KnownWordsRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -92,7 +93,7 @@ internal class ListeningVault(
     }
 }
 
-/** Network access is allowed only from explicit connection/sync or the first daily launch. */
+/** Network access is allowed only from explicit connection/sync or foreground daily retry. */
 internal class ListeningGitHub(
     context: Context,
     private val store: ListeningStore,
@@ -100,6 +101,7 @@ internal class ListeningGitHub(
     private val vault = ListeningVault(context)
     private val application = context.applicationContext
     private val mutex = Mutex()
+    private val dailyMutex = Mutex()
     private val preferences = context.getSharedPreferences("offline_listening_sync", Context.MODE_PRIVATE)
     private val base = "https://api.github.com/repos/z2846852/english"
     private val _status = MutableStateFlow("离线就绪")
@@ -127,10 +129,12 @@ internal class ListeningGitHub(
     suspend fun syncNow(
         approvedEventIds: Set<String> = emptySet(),
         approvedDeletionIds: Set<String> = emptySet(),
+        automatic: Boolean = false,
     ): String =
         mutex.withLock {
             withContext(Dispatchers.IO) {
                 try {
+                    if (automatic && !dailyDue("auto", true)) return@withContext _status.value
                     val token = vault.read() ?: return@withContext "未配置 PAT，请先连接 GitHub".also { _status.value = it }
                     _status.value =
                         if (approvedEventIds.isNotEmpty() || approvedDeletionIds.isNotEmpty()) {
@@ -146,10 +150,13 @@ internal class ListeningGitHub(
                     } else {
                         "自动同步不上传未经审核的逐句记录，正在备份词汇记忆…"
                     }
-                    restoreWordMemoryOnce(token)
-                    pushWordMemory(token)
+                    if (!automatic || dailyDue("word_memory", false)) {
+                        restoreWordMemoryOnce(token)
+                        pushWordMemory(token)
+                        dailySucceeded("word_memory")
+                    }
                     _status.value = "词汇记忆已备份，正在下载对话…"
-                    val dictionaryMessage = pullDictionaryOnceDaily(token)
+                    val dictionaryMessage = pullDictionaryOnceDaily(token, automatic)
                     val packs = pullPacks(token)
                     val sitcomEpisodes = pullSeriesEpisodes(token)
                     val findings = pullWeaknessFindings(token)
@@ -166,9 +173,13 @@ internal class ListeningGitHub(
                     val msg = "同步完成：上传 " + sent + " 条事件、云端删除 " + deleted +
                         " 条、备份词汇记忆，获取 " + packs.size + " 个普通对话包、" +
                         sitcomEpisodes.size + " 集剧集索引；" + dictionaryMessage
+                    dailySucceeded("auto")
                     _status.value = msg
                     msg
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
+                    dailyFailed("auto")
                     val msg = "同步失败：" + safeError(e) + "。本地记录已保留，可手动重试"
                     _status.value = msg
                     msg
@@ -213,6 +224,8 @@ internal class ListeningGitHub(
                         " 个；剧集目录 " + sitcomEpisodes.size + " 集；" + dictionaryMessage
                     _status.value = message
                     message
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Exception) {
                     val message = "同步失败：" + safeError(error) + "。原有本地课程不受影响"
                     _status.value = message
@@ -221,33 +234,73 @@ internal class ListeningGitHub(
             }
         }
 
+    private fun today() = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
+
+    private fun dailyDue(part: String, automatic: Boolean) =
+        ListeningSyncPolicy.dailySyncDue(
+            today(), preferences.getString("last_${part}_success_day", null),
+            preferences.getLong("last_${part}_failure_ms", 0L), System.currentTimeMillis(), automatic,
+        )
+
+    private fun dailySucceeded(part: String) {
+        preferences.edit().putString("last_${part}_success_day", today()).remove("last_${part}_failure_ms").apply()
+    }
+
+    private fun dailyFailed(part: String) {
+        preferences.edit().putLong("last_${part}_failure_ms", System.currentTimeMillis()).apply()
+    }
+
+    /** Keep backed-up word memory/course content separate from dictionary retries. */
     suspend fun autoSyncOnceDaily() {
-        if (!vault.isConfigured()) return
-        val today = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
-        synchronized(preferences) {
-            if (preferences.getString("last_auto_attempt_day", null) == today) return
-            preferences.edit().putString("last_auto_attempt_day", today).commit()
+        dailyMutex.withLock {
+            if (!vault.isConfigured()) return@withLock
+            if (dailyDue("auto", true)) {
+                syncNow(automatic = true)
+                return@withLock
+            }
+            // A dictionary failure must not repeat an already successful event/content sync.
+            if (!dailyDue("auto", false) && dailyDue("dictionary", true)) {
+                mutex.withLock {
+                    withContext(Dispatchers.IO) {
+                        if (!dailyDue("dictionary", true)) return@withContext
+                        try {
+                            val token = vault.read() ?: return@withContext
+                            _status.value = pullDictionaryOnceDaily(token, automatic = true)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            dailyFailed("dictionary")
+                            _status.value = "词典更新失败，保留原版，可稍后重试"
+                        }
+                    }
+                }
+            }
         }
-        syncNow()
     }
 
     /** Shares the existing sync mutex; no lookup or tab opening ever calls the network. */
-    private fun pullDictionaryOnceDaily(token: String): String {
-        val today = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
-        if (preferences.getString("last_dictionary_attempt_day", null) == today) return "词典今日已检查"
-        if (!preferences.edit().putString("last_dictionary_attempt_day", today).commit()) return "词典检查状态保存失败"
+    private fun pullDictionaryOnceDaily(token: String, automatic: Boolean = false): String {
+        if (!dailyDue("dictionary", false)) return "词典今日已检查"
+        if (!dailyDue("dictionary", automatic)) return "保留本地词典，稍后重试"
         return try {
             val manifest = getFile(token, "dictionary/published/manifest.json")?.first
-                ?: return "词典尚未发布"
+            if (manifest == null) {
+                dailySucceeded("dictionary")
+                return "词典尚未发布"
+            }
             val cache = OfflineDictionaryCache(application)
-            try {
-                val count = cache.install(manifest) { path ->
+            val count = try {
+                cache.install(manifest) { path ->
                     getFile(token, path)?.first ?: error("Dictionary shard missing")
                 }
-                "词典 " + count + " 个词头"
             } finally { cache.close() }
+            dailySucceeded("dictionary")
+            "词典 " + count + " 个词头"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
-            "词典更新失败，保留原版"
+            dailyFailed("dictionary")
+            "词典更新失败，保留原版，可稍后重试"
         }
     }
 

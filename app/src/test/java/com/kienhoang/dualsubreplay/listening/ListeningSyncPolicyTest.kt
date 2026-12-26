@@ -7,6 +7,20 @@ import org.junit.Test
 
 class ListeningSyncPolicyTest {
     @Test
+    fun onlySuccessStopsDailySyncAndManualRetryBypassesAutomaticBackoff() {
+        val day = "2026-12-27"
+        val firstFailure = 100_000L
+        val backoff = ListeningSyncPolicy.RETRY_AFTER_FAILURE_MS
+        assertTrue(ListeningSyncPolicy.dailySyncDue(day, null, 0, firstFailure, true))
+        assertFalse(ListeningSyncPolicy.dailySyncDue(day, null, firstFailure, firstFailure + backoff - 1, true))
+        assertTrue(ListeningSyncPolicy.dailySyncDue(day, null, firstFailure, firstFailure + backoff, true))
+        assertTrue(ListeningSyncPolicy.dailySyncDue(day, null, firstFailure, firstFailure + 1, false))
+        assertFalse(ListeningSyncPolicy.dailySyncDue(day, day, 0, firstFailure, true))
+        assertTrue(ListeningSyncPolicy.dailySyncDue("2026-12-28", day, 0, firstFailure, true))
+        assertTrue(ListeningSyncPolicy.dailySyncDue(day, null, firstFailure, firstFailure - 1, true))
+    }
+
+    @Test
     fun allUnsentRawAttemptsAreKeptForLaterDataCleaning() {
         assertTrue(ListeningSyncPolicy.mayUpload(synced = false))
         assertFalse(ListeningSyncPolicy.mayUpload(synced = true))

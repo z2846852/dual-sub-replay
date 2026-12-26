@@ -16,7 +16,7 @@ import java.security.MessageDigest
  * The same Google Translate web voice used by the original Practice word card.
  *
  * A first listen requires the network; saved MP3 files can play offline afterwards. This is not
- * an official stable API; the caller must fall back to Android TTS when unavailable.
+ * an official stable API; callers may offer Android TTS when unavailable.
  * The YouTube Practice sentence clip is different: that is recorded *real video audio* and cannot
  * be synthesized from an unrelated offline listening script.
  */

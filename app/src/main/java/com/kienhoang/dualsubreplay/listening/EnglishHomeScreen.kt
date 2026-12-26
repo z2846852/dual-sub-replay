@@ -4,6 +4,14 @@ import android.content.Context
 import android.util.AtomicFile
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.Alignment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.time.LocalDate
+import androidx.compose.foundation.shape.RoundedCornerShape
+import kotlinx.coroutines.delay
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -64,28 +72,73 @@ internal fun EnglishHomeScreen(
     onSettings: () -> Unit, onTranslate: () -> Unit,
     onCoreLesson: () -> Unit = onVocabulary,
     onFeatureUsage: () -> Unit = {},
+    onOpenPronunciation: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current.applicationContext
     val cache = remember(context) { EnglishHomeCalendarFile(context) }
     var rows by remember { mutableStateOf<List<OverviewDay>>(emptyList()) }
     var current by remember { mutableStateOf(false) }
+    var pronunciationIds by remember { mutableStateOf<Map<LocalDate, Set<String>>?>(null) }
+    var practiceReadError by remember { mutableStateOf(false) }
     var assessmentOpen by remember { mutableStateOf(false) }
     var pronunciationOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(cache, store) {
+    val listState = rememberLazyListState()
+    val goalPrefs = remember(context) { context.getSharedPreferences("english_daily_practice_v1", Context.MODE_PRIVATE) }
+    var target by remember(goalPrefs) { mutableIntStateOf(goalPrefs.getInt("target_count", 10).coerceIn(1, 100)) }
+    val zone = OverviewStats.learningZone
+    var date by remember { mutableStateOf(LocalDate.now(zone)) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var refreshGeneration by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                date = LocalDate.now(zone)
+                refreshGeneration++
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(zone) {
+        while (true) {
+            date = LocalDate.now(zone)
+            delay(60_000L)
+        }
+    }
+    LaunchedEffect(cache, store, pronunciationOpen, date, refreshGeneration) {
         if (rows.isEmpty()) rows = withContext(Dispatchers.IO) { cache.read() }
         if (store != null) store.state.collectLatest {
             val result = withContext(Dispatchers.IO) {
-                val days = store.homeCalendar()
-                runCatching { cache.save(days) }
-                days
+                try {
+                    val days = store.homeCalendar().withCore360CompletionEvidence(readCore360CompletionEvidence(context))
+                    runCatching { cache.save(days) }
+                    val recorded = DailyPronunciationActivity.read(context)
+                    days to recorded
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) { null }
             }
-            rows = result
-            current = true
+            if (result == null) {
+                // A failed read is not an empty day; keep the last visual snapshot but
+                // don't report an invented zero, check-in or goal.
+                current = false
+                practiceReadError = true
+            } else {
+                rows = result.first
+                pronunciationIds = result.second
+                current = true
+                practiceReadError = false
+            }
         }
     }
     val days = remember(rows, immersionDays) { rows.withVideoActivity(immersionDays) }
-    val today = days.lastOrNull()?.takeIf {
-        it.date == java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString()
+    val today = days.lastOrNull()?.takeIf { current && it.date == date.toString() }
+    // Cached days can draw the old calendar immediately. Only a current source read
+    // should declare today's practice count or award a check-in.
+    val daily = remember(rows, current, date, target, pronunciationIds) {
+        val recorded = pronunciationIds
+        if (!current || rows.lastOrNull()?.date != date.toString() || recorded == null) null
+        else DailyPracticeProgress.from(rows, date, target, pronunciationIds = recorded)
     }
     Scaffold(topBar = {
         Surface {
@@ -101,68 +154,100 @@ internal fun EnglishHomeScreen(
             }
         }
     }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp).testTag("english_root_home"),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    HomeTile("词汇", today?.vocabularyIds?.size?.let { "$it 词" } ?: "—", Modifier.weight(1f).testTag("dictionary_goals_open"), onVocabulary)
-                    HomeTile("听力复述", today?.practicedIds?.size?.let { "$it 句" } ?: "—", Modifier.weight(1f).testTag("home_recall"), onRecall)
-                    HomeTile("复习", today?.calendarCounts()?.get(2)?.let { "$it 项" } ?: "—", Modifier.weight(1f).testTag("home_review"), onReview)
-                    HomeTile("Replay", today?.let { videoStudyTime(it.videoMs) } ?: "—", Modifier.weight(1f).testTag("home_video"), onVideo)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp).testTag("english_root_home"),
+            state = listState,
+            contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item(key = "daily_practice") {
+                DailyPracticeCard(daily, target, storeError || practiceReadError, onTarget = { selected ->
+                    target = selected
+                    goalPrefs.edit().putInt("target_count", selected).apply()
+                }, onRetry = { if (storeError) onRetry() else refreshGeneration++ })
+            }
+            item(key = "primary_practice") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("开始练习", style = MaterialTheme.typography.titleMedium)
+                    Button(
+                        onClick = onCoreLesson,
+                        modifier = Modifier.fillMaxWidth().testTag("home_core360_lesson"),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("360 高频词", style = MaterialTheme.typography.titleMedium)
+                            Text("从上次练习的位置继续", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Text("继续 ›", style = MaterialTheme.typography.labelLarge)
+                    }
+                    OutlinedButton(
+                        onClick = { if (onOpenPronunciation == null) pronunciationOpen = true else onOpenPronunciation() },
+                        modifier = Modifier.fillMaxWidth().testTag("pronunciation_pool_open"),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("发音消消乐", style = MaterialTheme.typography.titleMedium)
+                            Text("单词、句子与短语 · 听读和盲读", style = MaterialTheme.typography.labelMedium)
+                        }
+                        Text("开始 ›", style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
-            item {
-                Button(onClick = onCoreLesson, modifier = Modifier.fillMaxWidth().testTag("home_core360_lesson")) {
-                    Text("360 高频词 · 开始 / 继续训练")
+            item(key = "quick_tools") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("更多练习", style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HomeTile("词汇库", today?.vocabularyIds?.size?.let { "$it 词" } ?: "—", Modifier.weight(1f).testTag("dictionary_goals_open"), onVocabulary)
+                        HomeTile("听力复述", today?.practicedIds?.size?.let { "$it 句" } ?: "—", Modifier.weight(1f).testTag("home_recall"), onRecall)
+                        HomeTile("复习专项", today?.calendarCounts()?.get(2)?.let { "$it 项" } ?: "—", Modifier.weight(1f).testTag("home_review"), onReview)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HomeTile("视频 Replay", today?.let { videoStudyTime(it.videoMs) } ?: "视频与字幕", Modifier.weight(1f).testTag("home_video"), onVideo)
+                        HomeTile("翻译", "双语工具", Modifier.weight(1f), onTranslate)
+                    }
                 }
             }
-            item {
-                Button(onClick = { pronunciationOpen = true }, modifier = Modifier.fillMaxWidth().testTag("pronunciation_pool_open")) {
-                    Text("发音消消乐 · 单词 / 句子 / 短语")
-                }
+            item(key = "reminder") {
+                DailyPracticeReminderSetting()
             }
-            item {
-                OutlinedButton(onClick = { assessmentOpen = true },
-                    modifier = Modifier.fillMaxWidth().testTag("cefr_assessment_open")) {
-                    Text("CEFR 能力测评 · 听 / 说 / 读 / 写 + 词汇 CAT（试用）")
-                }
-            }
-            item {
+            item(key = "calendar") {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            verticalAlignment = Alignment.CenterVertically) {
                             Text("学习日历", style = MaterialTheme.typography.titleMedium)
                             TextButton(onClick = onFeatureUsage, modifier = Modifier.testTag("replay_feature_usage_open")) {
                                 Text("功能使用统计")
                             }
                         }
                         if (days.isEmpty()) {
-                            Text(if (storeError) "本地记录读取失败" else "正在读取本地日历…", style = MaterialTheme.typography.bodySmall)
+                            Text(if (storeError || practiceReadError) "本地记录读取失败" else "正在读取本地日历…", style = MaterialTheme.typography.bodySmall)
                         } else {
-                            ReplayPracticeCalendar(days)
+                            ReplayPracticeCalendar(days, pronunciationIds.orEmpty())
                             if (!current) Text("上次本地快照 · 正在更新", style = MaterialTheme.typography.labelSmall)
                         }
-                        if (storeError) TextButton(onClick = onRetry) { Text("重试读取") }
+                        if (storeError || practiceReadError) TextButton(onClick = { if (storeError) onRetry() else refreshGeneration++ }) { Text("重试读取") }
                     }
                 }
             }
-            item {
+            item(key = "details") {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("学习入口", style = MaterialTheme.typography.titleMedium)
-                        Button(onClick = onVocabulary, modifier = Modifier.fillMaxWidth()) { Text("词汇 · 360 / 1000 / 3000 / 8000") }
-                        OutlinedButton(onClick = onRecall, modifier = Modifier.fillMaxWidth()) { Text("听力复述 · 剧情与日常台词") }
-                        OutlinedButton(onClick = onReview, modifier = Modifier.fillMaxWidth()) { Text("复习与专项") }
+                        Text("学习档案与工具", style = MaterialTheme.typography.titleMedium)
+                        OutlinedButton(onClick = { assessmentOpen = true },
+                            modifier = Modifier.fillMaxWidth().testTag("cefr_assessment_open")) {
+                            Text("CEFR 能力测评（试用）")
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = onDetails) { Text("详细统计 / 同步") }
                             TextButton(onClick = onVideoStats) { Text("视频统计") }
-                            TextButton(onClick = onTranslate) { Text("翻译") }
                         }
                     }
                 }
             }
-            item {
+            item(key = "management") {
                 Card(Modifier.fillMaxWidth().testTag("home_app_management")) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("应用管理", style = MaterialTheme.typography.titleMedium)
@@ -188,9 +273,95 @@ internal fun EnglishHomeScreen(
 private fun HomeTile(title: String, status: String, modifier: Modifier, onClick: () -> Unit) {
     Card(onClick = onClick, modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-        Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 2)
             Text(status, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+internal fun DailyPracticeCard(
+    progress: DailyPracticeProgress?, target: Int, storeError: Boolean,
+    onTarget: (Int) -> Unit, onRetry: () -> Unit,
+) {
+    var goalOpen by remember { mutableStateOf(false) }
+    val checkedIn = progress?.todayPracticeCount?.let { it > 0 } == true
+    val goalMet = progress?.completed == true
+    val palette = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("daily_practice_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = palette.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("今日练习", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        when {
+                            progress == null -> if (storeError) "本地记录暂不可读" else "正在读取学习记录"
+                            goalMet -> "今日达标 · 已打卡"
+                            checkedIn -> "今日已打卡 · 继续保持"
+                            else -> "今天还没有有效练习"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (checkedIn) palette.primary else palette.onSurfaceVariant,
+                    )
+                }
+                Box {
+                    TextButton(onClick = { goalOpen = true }, modifier = Modifier.testTag("daily_goal_choice")) {
+                        Text("目标 $target 项")
+                    }
+                    DropdownMenu(expanded = goalOpen, onDismissRequest = { goalOpen = false }) {
+                        listOf(5, 10, 20, 30).forEach { count ->
+                            DropdownMenuItem(text = { Text("每天 $count 项" + if (target == count) " · 已选" else "") },
+                                onClick = { goalOpen = false; onTarget(count) })
+                        }
+                    }
+                }
+            }
+            if (progress != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${progress.todayPracticeCount} / $target",
+                        modifier = Modifier.weight(1f).testTag("daily_practice_today"),
+                        style = MaterialTheme.typography.headlineMedium, color = palette.primary)
+                    Text("连续练习 ${progress.streakDays} 天",
+                        modifier = Modifier.testTag("daily_practice_streak"),
+                        style = MaterialTheme.typography.labelLarge)
+                }
+                LinearProgressIndicator(
+                    progress = { (progress.todayPracticeCount.toFloat() / target).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
+                    progress.last7Days.forEach { day ->
+                        val active = day.count > 0
+                        val today = day == progress.last7Days.lastOrNull()
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(if (today) "今" else weekdays[day.date.dayOfWeek.value - 1],
+                                style = MaterialTheme.typography.labelSmall)
+                            Surface(
+                                modifier = Modifier.padding(top = 4.dp).size(28.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (active) palette.primaryContainer else palette.surfaceVariant,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(if (active) "✓" else "·",
+                                        color = if (active) palette.onPrimaryContainer else palette.onSurfaceVariant,
+                                        style = MaterialTheme.typography.titleSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("实际练习一项即打卡；今日目标按练习项计，同一项目当天不重复累计。",
+                    style = MaterialTheme.typography.labelSmall, color = palette.onSurfaceVariant)
+            } else {
+                if (storeError) TextButton(onClick = onRetry) { Text("重试读取") }
+                else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
         }
     }
 }

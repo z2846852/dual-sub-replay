@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -25,11 +26,13 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.time.ZoneId
 
-private val calendarLabels = listOf("词汇", "听力复述", "复习与专项", "视频分钟")
+private val calendarLabels = listOf("词汇", "听力复述", "复习与发音", "视频分钟")
 private val calendarColors = listOf("#65d9a8", "#68c9fc", "#f2c775", "#bb9aef")
 
 @Composable
-internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
+internal fun ReplayPracticeCalendar(
+    days: List<OverviewDay>, pronunciationIds: Map<LocalDate, Set<String>> = emptyMap(),
+) {
     if (days.isEmpty()) {
         Text("暂无练习记录", style = MaterialTheme.typography.bodySmall)
         return
@@ -41,12 +44,17 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
             JSONObject().put("label", calendarLabels[i]).put("color", calendarColors[i])
         })
     }
-    val calendarData = remember(days) {
+    fun pronunciationCount(row: OverviewDay): Int =
+        pronunciationIds[LocalDate.parse(row.date)]?.size ?: 0
+    fun counts(row: OverviewDay): List<Int> = row.calendarCounts().mapIndexed { i, count ->
+        if (i == 2) count + pronunciationCount(row) else count
+    }
+    val calendarData = remember(days, pronunciationIds) {
         JSONArray(days.map { row ->
-            JSONObject().put("day", row.date).put("counts", JSONArray(row.calendarCounts()))
+            JSONObject().put("day", row.date).put("counts", JSONArray(counts(row)))
         })
     }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var jumpCount by remember { mutableStateOf(0) }
     val visibleDay = selected?.let(byDate::get) ?: days.last()
     val activeDate = visibleDay.date
@@ -68,7 +76,7 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
                 view.setCalendar("最近 366 天", categories, calendarData, intArrayOf(2, 5, 10),
                     selected = activeDate, focusLatest = selected == null,
                     options = JSONObject().put("start", days.first().date).put("end", days.last().date)
-                        .put("help", "绿：词汇条目；蓝：复述句数；橙：复习和专项；紫：英语视频分钟。颜色越深，记录越多。左右滑动，点日期看详情。"))
+                        .put("help", "绿：词汇条目；蓝：复述句数；橙：复习、专项和实际发音项；紫：英语视频分钟。颜色越深，记录越多。左右滑动，点日期看详情。"))
             } else view.selectDay(activeDate)
         },
     )
@@ -88,10 +96,12 @@ internal fun ReplayPracticeCalendar(days: List<OverviewDay>) {
             }, modifier = Modifier.testTag("replay_practice_choose_date")) { Text("选择日期 · $activeDate") }
             if (activeDate != days.last().date) TextButton(onClick = { selected = null; jumpCount++ }) { Text("看今天") }
         }
-        val tally = visibleDay.calendarCounts()
+        val tally = counts(visibleDay)
         if (tally.sum() == 0) Text("当天没有这四类练习记录", style = MaterialTheme.typography.bodySmall)
         else Text(calendarLabels.indices.joinToString("  ·  ") { i -> calendarLabels[i] + " " + tally[i] },
             style = MaterialTheme.typography.bodySmall)
+        if (pronunciationCount(visibleDay) > 0) Text("当天发音练习 ${pronunciationCount(visibleDay)} 项（按题去重）",
+            style = MaterialTheme.typography.labelSmall)
         if (visibleDay.videoMs > 0) Text("英语视频实际观看 " + videoStudyTime(visibleDay.videoMs), style = MaterialTheme.typography.labelSmall)
         visibleDay.accuracy?.let { rate ->
             Text("独立首次正确率 ${rate}% · ${visibleDay.independentChecks} 个样本", style = MaterialTheme.typography.labelSmall)

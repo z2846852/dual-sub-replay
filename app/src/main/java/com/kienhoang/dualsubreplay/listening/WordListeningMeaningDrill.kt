@@ -97,8 +97,8 @@ internal data class WordDrillState(
     val correctCount get() = if (selected != null) 1 else 0
     val wrongCount get() = wrong.size
     fun resetChoices(): WordDrillState = copy(revealed = false, wrong = emptySet(), selected = null)
-    fun input(question: WordListeningQuestion, value: String): WordDrillState =
-        if (recalled || revealed || !wordDrillMatch(question.word, value)) this else copy(recalled = true)
+    fun input(question: WordListeningQuestion, value: String, audioPlayed: Boolean = true): WordDrillState =
+        if (recalled || revealed || !audioPlayed || !wordDrillMatch(question.word, value)) this else copy(recalled = true)
     fun choose(question: WordListeningQuestion, choice: String): WordDrillState =
         if (!canChoose || choice !in question.options || choice in wrong) this
         else if (choice == question.meaning) copy(selected = choice)
@@ -166,6 +166,15 @@ internal fun WordListeningMeaningDrill(
     var message by remember(question) { mutableStateOf("") }
     var typed by remember(question) { mutableStateOf(savedAttempt?.typed.orEmpty()) }
     var shouldAdvance by remember(question) { mutableStateOf(false) }
+    // Preserve existing answer history. New spellings unlock choices only after actual playback.
+    // The learner may type while listening; a failed/restarted playback does not erase the draft.
+    var audioPlayed by remember(question) { mutableStateOf(state.recalled) }
+    var playRequest by remember(question) { mutableIntStateOf(0) }
+    val currentQuestion by rememberUpdatedState(question)
+    val activeRequestScope = remember(question) { java.util.concurrent.atomic.AtomicBoolean(true) }
+    DisposableEffect(activeRequestScope) {
+        onDispose { activeRequestScope.set(false) }
+    }
     // Chinese explanations are only available once the answer is final; resetting hides them again.
     val showChinese = answerChinese != null && state.canAdvance
     val context = LocalContext.current
@@ -206,6 +215,7 @@ internal fun WordListeningMeaningDrill(
     var lookupPath by remember(question) { mutableStateOf(emptyList<String>()) }
     fun lookupWord(word: String) {
         shouldAdvance = false
+        playRequest++
         voice.stop()
         if (onLookupWord != null) onLookupWord(word) else lookupPath = listOf(word)
     }
@@ -229,25 +239,45 @@ internal fun WordListeningMeaningDrill(
     val keyboard = LocalSoftwareKeyboardController.current
     val answerFocus = remember(question) { FocusRequester() }
     val correctColor = if (MaterialTheme.colorScheme.background.luminance() < .45f) Color(0xFF83E5A4) else Color(0xFF186C3C)
-    fun listen() {
-        message = ""
-        val completed: (Boolean) -> Unit = { ok ->
-            if (!ok) message = "音频没播出来，点「重听」再试。"
-        }
-        if (playReference != null) playReference(question.word, completed)
-        else voice.speak(question.word, "en", completed)
-    }
     fun hideKeyboard() {
         focus.clearFocus()
         keyboard?.hide()
+    }
+    fun acceptTypedAfterListening() {
+        val updated = state.input(question, typed, audioPlayed = audioPlayed)
+        if (updated.recalled && !state.recalled) {
+            state = updated
+            hideKeyboard()
+        }
+        saveAttempt()
+    }
+    fun listen() {
+        message = ""
+        val request = ++playRequest
+        val completed: (Boolean) -> Unit = { ok ->
+            if (activeRequestScope.get() && request == playRequest && currentQuestion == question) {
+                if (!ok) {
+                    message = "音频没播出来，点「重听」再试；已输入的文字会保留。"
+                } else {
+                    audioPlayed = true
+                    // Commit a matching pending draft if the learner finished typing during playback.
+                    // A mere replay or an unmodified historical screen must not create a new answer.
+                    if (!state.recalled && !state.revealed && wordDrillMatch(question.word, typed)) acceptTypedAfterListening()
+                }
+            }
+        }
+        if (playReference != null) playReference(question.word, completed)
+        else voice.speak(question.word, "en", completed)
     }
     LaunchedEffect(question) {
         scroll.scrollTo(0)
         if (!state.recalled && !state.revealed) {
             listen()
             withFrameNanos { }
-            answerFocus.requestFocus()
-            keyboard?.show()
+            if (!state.recalled && !state.revealed) {
+                answerFocus.requestFocus()
+                keyboard?.show()
+            }
         }
     }
     PracticeAdvanceAfterFeedback(question, shouldAdvance) {
@@ -268,12 +298,7 @@ internal fun WordListeningMeaningDrill(
             onValueChange = { value ->
                 val bounded = value.take(240)
                 typed = bounded
-                val updated = state.input(question, bounded)
-                if (updated.recalled && !state.recalled) {
-                    state = updated
-                    hideKeyboard()
-                }
-                saveAttempt()
+                acceptTypedAfterListening()
             },
             singleLine = true, readOnly = state.recalled || state.revealed,
             modifier = Modifier.fillMaxWidth().focusRequester(answerFocus).testTag("word_drill_input"),
@@ -285,6 +310,11 @@ internal fun WordListeningMeaningDrill(
                 autoCorrectEnabled = false, keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
         )
         if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+        val source = voice.sourceName
+        if (message.isBlank() && source != null)
+            Text(source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else if (message.isBlank() && !audioPlayed && !state.recalled && !state.revealed)
+            Text("等待音频播放完成后核对拼写。", style = MaterialTheme.typography.labelSmall)
         if (state.recalled || state.revealed) {
             if (onLookupWord != null) Text("轻点选答案 · 长按英文查词",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -378,11 +408,12 @@ internal fun WordListeningMeaningDrill(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            if (onBack != null) TextButton(enabled = keepHistory || !shouldAdvance, onClick = { shouldAdvance = false; voice.stop(); onBack() }, modifier = Modifier.testTag("word_drill_back")) { Text("上一词") }
+            if (onBack != null) TextButton(enabled = keepHistory || !shouldAdvance, onClick = { shouldAdvance = false; playRequest++; voice.stop(); onBack() }, modifier = Modifier.testTag("word_drill_back")) { Text("上一词") }
             if (!state.canAdvance) TextButton(onClick = {
+                playRequest++; voice.stop()
                 state = state.copy(revealed = true); saveAttempt(); hideKeyboard()
             }, modifier = Modifier.testTag("word_drill_reveal")) { Text("看答案") }
-            else if (state.revealed || keepHistory) Button(onClick = { shouldAdvance = false; voice.stop(); onNext() }, modifier = Modifier.testTag("word_drill_next")) {
+            else if (state.revealed || keepHistory) Button(onClick = { shouldAdvance = false; playRequest++; voice.stop(); onNext() }, modifier = Modifier.testTag("word_drill_next")) {
                 Text(nextLabel)
             }
         }

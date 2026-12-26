@@ -41,4 +41,5 @@
     <string name="updates_security_details">修正内容を見る</string>
     <string name="updates_download_details">%1$s / %2$s · %3$s/秒</string>
     <string name="updates_download_unknown_size">ダウンロード %1$s · %2$s/秒</string>
+    <string name="updates_original_play_store_note">Google Play の掲載ページは原作アプリのもので、このフォーク版ではありません。</string>
 </resources>

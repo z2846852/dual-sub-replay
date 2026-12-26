@@ -92,9 +92,12 @@ internal object WeaknessIndex {
         val examples = packs.flatMap { pack -> pack.lines.indices.map { WeaknessExample(pack, it) } }
         val byLine = examples.associateBy { it.key }
         val tokens = HashMap<String, MutableList<WeaknessExample>>()
-        // Build once, then look up each weak word without scanning every sentence again.
+        val normalizedLines = HashMap<String, String>()
+        // Build once; phrase lookup need not repeatedly normalize the same long-corpus sentence.
         for (example in examples) {
-            ListeningRecallCheck.answerKey(example.line.en).split(" ").filter { it.isNotBlank() }
+            val normalized = ListeningRecallCheck.answerKey(example.line.en)
+            normalizedLines[example.key] = normalized
+            normalized.split(" ").filter { it.isNotBlank() }
                 .distinct().forEach { tokens.getOrPut(it) { ArrayList() }.add(example) }
         }
         val evidence = LinkedHashMap<WeaknessKey, MutableList<WeaknessEvidence>>()
@@ -173,8 +176,12 @@ internal object WeaknessIndex {
             val note = notes[key]
             val target = key.expected
             val original = rows.mapNotNull { byLine[it.lineKey] }.distinctBy { it.key }
-            val candidates = if (target.isNotBlank() && !target.contains(" ")) tokens[target].orEmpty()
-                else emptyList()
+            // First-token inverted index keeps a phrase lookup bounded to relevant sentences.
+            // Match the complete normalized token sequence; no substring matches (e.g. "of" in "office").
+            val first = target.substringBefore(' ')
+            val candidates = if (first.isBlank()) emptyList() else tokens[first].orEmpty().filter { example ->
+                !target.contains(" ") || (" " + normalizedLines[example.key].orEmpty() + " ").contains(" $target ")
+            }
             val related = (candidates.filter { it.key !in encountered }.take(12) + original +
                 candidates.take(12)).distinctBy { it.key }.take(24)
             val memory = reviews[key.id].orEmpty().sortedBy { eventMillis(it.optString("created_at")) }

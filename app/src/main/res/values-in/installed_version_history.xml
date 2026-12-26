@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="updates_installed_history">Sebelumnya: %1$s · Saat ini: %2$s</string>
+    <string name="updates_history_unknown">Belum dicatat</string>
+</resources>

@@ -56,6 +56,9 @@ internal class WordPronouncer(
     private var lastResult: PronunciationResult? = null
     var message by mutableStateOf<String?>(null)
         private set
+    /** The actual reference source, never inferred from text or the requested voice. */
+    var sourceName by mutableStateOf<String?>(null)
+        private set
     var showSpeechSettings by mutableStateOf(false)
         private set
 
@@ -174,22 +177,39 @@ internal class WordPronouncer(
     ): PronunciationResult {
         val volume = readPronunciationVolume(application)
         val english = googleSpeechLanguage(language) == "en"
-        if (english) englishVoice.cached(word.trim())?.let { audio ->
-            if (withTimeoutOrNull(60_000) { playSpeechFile(audio, volume) } == true) return PronunciationResult.SPOKEN
-        }
-        cache.lookup(word, language)?.let { audio ->
-            if (withTimeoutOrNull(15_000) { playSpeechFile(audio, volume) } == true) return PronunciationResult.SPOKEN
-        }
-        if (english && !readPhoneVoice(application) && speaksWithGoogle(word, language, translationEngine())) {
-            englishVoice.cachedOrDownload(word.trim())?.let { audio ->
-                if (withTimeoutOrNull(60_000) { playSpeechFile(audio, volume) } == true) return PronunciationResult.SPOKEN
+        val phoneVoice = readPhoneVoice(application)
+        // Honor the explicit phone-voice switch even if an earlier Google recording remains cached.
+        val cachedEnglish = if (english && !phoneVoice) englishVoice.cached(word.trim()) else null
+        if (cachedEnglish != null) {
+            if (withTimeoutOrNull(60_000) { playSpeechFile(cachedEnglish, volume) } == true) {
+                sourceName = "Google 合成发音（缓存）"
+                return PronunciationResult.SPOKEN
             }
         }
-        if (!english && !readPhoneVoice(application) && speaksWithGoogle(word, language, translationEngine())) {
+        cache.lookup(word, language)?.let { audio ->
+            val googleRecording = audio.extension.equals("mp3", ignoreCase = true)
+            if ((!googleRecording || !phoneVoice) &&
+                withTimeoutOrNull(15_000) { playSpeechFile(audio, volume) } == true) {
+                sourceName = if (googleRecording) "Google 合成发音（缓存）" else "本机语音引擎（缓存）"
+                return PronunciationResult.SPOKEN
+            }
+        }
+        if (english && !phoneVoice && cachedEnglish == null && speaksWithGoogle(word, language, translationEngine())) {
+            englishVoice.cachedOrDownload(word.trim())?.let { audio ->
+                if (withTimeoutOrNull(60_000) { playSpeechFile(audio, volume) } == true) {
+                    sourceName = "Google 合成发音"
+                    return PronunciationResult.SPOKEN
+                }
+            }
+        }
+        if (!english && !phoneVoice && speaksWithGoogle(word, language, translationEngine())) {
             val online = cache.prepare(word, language, extension = "mp3")
             if (googleSpeech.record(word, language, online)) {
                 cache.markReady(word, language)
-                if (withTimeoutOrNull(15_000) { playSpeechFile(online, volume) } == true) return PronunciationResult.SPOKEN
+                if (withTimeoutOrNull(15_000) { playSpeechFile(online, volume) } == true) {
+                    sourceName = "Google 合成发音"
+                    return PronunciationResult.SPOKEN
+                }
             }
             cache.remove(word, language)
         }
@@ -199,12 +219,17 @@ internal class WordPronouncer(
             // Engines record at very different levels; bring quiet recordings up to full loudness.
             withContext(Dispatchers.IO) { normalizeSpeechFile(file) }
             cache.markReady(word, language)
-            if (withTimeoutOrNull(15_000) { playSpeechFile(file, volume) } == true) return PronunciationResult.SPOKEN
+            if (withTimeoutOrNull(15_000) { playSpeechFile(file, volume) } == true) {
+                sourceName = "本机语音引擎"
+                return PronunciationResult.SPOKEN
+            }
         }
         cache.remove(word, language)
         // Only a recording or playback failure is worth a second try; the rest fail the same way.
         if (recorded != PronunciationResult.SPOKEN && recorded != PronunciationResult.PLAYBACK_FAILED) return recorded
-        return attempt(word, language, volume) { speak(word) }
+        return attempt(word, language, volume) { speak(word) }.also {
+            if (it == PronunciationResult.SPOKEN) sourceName = "本机语音引擎"
+        }
     }
 
     private fun translationEngine() =
@@ -255,6 +280,7 @@ internal class WordPronouncer(
         speech = null
         speaking = null
         message = null
+        sourceName = null
         showSpeechSettings = false
     }
 

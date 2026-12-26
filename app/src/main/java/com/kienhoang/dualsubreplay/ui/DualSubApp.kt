@@ -72,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -94,6 +95,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kienhoang.dualsubreplay.R
 import com.kienhoang.dualsubreplay.data.AI_SUBTITLE_TRACK_ID
@@ -156,18 +159,26 @@ fun DualSubApp(
     }
     // Import older saved words before the daily GitHub upload; do not depend on the order in
     // which the ViewModel and Compose finish their initial database refresh.
-    LaunchedEffect(listeningGitHub) {
+    val listeningSyncLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(listeningGitHub, listeningSyncLifecycle) {
         if (listeningGitHub == null || listeningStore == null) return@LaunchedEffect
         viewModel.vocabulary.refresh()
         withContext(Dispatchers.IO) {
             listeningStore.importSavedVocabulary(viewModel.vocabulary.words.value)
         }
-        listeningGitHub.autoSyncOnceDaily()
-        // Resume uncached dialogue audio even if today's GitHub sync already ran.
+        // Resume uncached dialogue audio independently of the daily GitHub availability.
         withContext(Dispatchers.IO) { ListeningVoicePrefetch.schedule(listeningContext, listeningStore.state.value.packs) }
+        listeningSyncLifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                listeningGitHub.autoSyncOnceDaily()
+                // The daily retry policy applies its longer failure backoff within this check.
+                kotlinx.coroutines.delay(60_000)
+            }
+        }
     }
     // Cold start always opens English; no persisted video route is restored on the phone.
     val isTv = LocalTvLayout.current
+    val homeStateHolder = rememberSaveableStateHolder()
     var resumePage by remember { mutableStateOf<String?>(if (isTv) "youtube" else "overview") }
     var videoOpened by remember { mutableStateOf(isTv) }
     val immersionDays by viewModel.immersion.days.collectAsStateWithLifecycle()
@@ -329,7 +340,6 @@ fun DualSubApp(
                     onListeningPractice = {
                         viewModel.selectLearningWord(null)
                         webController.pause()
-                        clearReplayListeningPage(listeningContext)
                         listeningFromShortcut = true
                         listeningFromOverview = false
                         resumePage = "listening"
@@ -423,38 +433,40 @@ fun DualSubApp(
             state.guideCompleted && state.dailyGoalPromptCompleted
         // English home is a real root page. It does not host ListeningScreen or a player underneath.
         if (state.onboardingCompleted && state.guideCompleted && state.dailyGoalPromptCompleted && resumePage == "overview") {
-            com.kienhoang.dualsubreplay.listening.EnglishHomeScreen(
-                store = listeningStore, immersionDays = immersionDays, storeError = storeError,
-                onRetry = { loadRetry++ },
-                onVocabulary = {
-                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.DICTIONARY)
-                    resumePage = "dictionary"
-                },
-                onCoreLesson = {
-                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.CORE_WORDS)
-                    resumePage = "core360"
-                },
-                onRecall = {
-                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.RECALL)
-                    listeningFromShortcut = false; listeningFromOverview = false; resumePage = "listening"
-                },
-                onReview = {
-                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.REVIEW)
-                    listeningFromShortcut = false; listeningFromOverview = true; resumePage = "review"
-                },
-                onDetails = { listeningFromShortcut = false; listeningFromOverview = true; resumePage = "listening" },
-                onVideo = {
-                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.VIDEO)
-                    openVideoPage()
-                },
-                onVideoStats = { resumePage = "progress" },
-                onSettings = { resumePage = "settings" },
-                onTranslate = {
-                    ReplayFeatureUsage.record(listeningContext, ReplayFeature.TRANSLATE)
-                    resumePage = "translate"
-                },
-                onFeatureUsage = { featureUsageOpen = true },
-            )
+            homeStateHolder.SaveableStateProvider("english-root") {
+                com.kienhoang.dualsubreplay.listening.EnglishHomeScreen(
+                    store = listeningStore, immersionDays = immersionDays, storeError = storeError,
+                    onRetry = { loadRetry++ },
+                    onVocabulary = {
+                        ReplayFeatureUsage.record(listeningContext, ReplayFeature.DICTIONARY)
+                        resumePage = "dictionary"
+                    },
+                    onCoreLesson = {
+                        ReplayFeatureUsage.record(listeningContext, ReplayFeature.CORE_WORDS)
+                        resumePage = "core360"
+                    },
+                    onRecall = {
+                        ReplayFeatureUsage.record(listeningContext, ReplayFeature.RECALL)
+                        listeningFromShortcut = true; listeningFromOverview = false; resumePage = "listening"
+                    },
+                    onReview = {
+                        ReplayFeatureUsage.record(listeningContext, ReplayFeature.REVIEW)
+                        listeningFromShortcut = false; listeningFromOverview = true; resumePage = "review"
+                    },
+                    onDetails = { listeningFromShortcut = false; listeningFromOverview = true; resumePage = "listening" },
+                    onVideo = {
+                        ReplayFeatureUsage.record(listeningContext, ReplayFeature.VIDEO)
+                        openVideoPage()
+                    },
+                    onVideoStats = { resumePage = "progress" },
+                    onSettings = { resumePage = "settings" },
+                    onTranslate = {
+                        ReplayFeatureUsage.record(listeningContext, ReplayFeature.TRANSLATE)
+                        resumePage = "translate"
+                    },
+                    onFeatureUsage = { featureUsageOpen = true },
+                )
+            }
         }
         if (featureUsageOpen && resumePage == "overview") {
             ReplayFeatureUsageDialog(onClose = { featureUsageOpen = false })
@@ -528,7 +540,7 @@ fun DualSubApp(
                     store = listeningStore,
                     github = listeningGitHub,
                     vocabulary = viewModel.vocabulary,
-                    startInRecall = !home && listeningFromShortcut,
+                    startInRecall = listeningFromShortcut,
                     startInOverview = listeningFromOverview && resumePage != "review",
                     startInReview = resumePage == "review",
                     homeMode = home,

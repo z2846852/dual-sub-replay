@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,7 +53,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import com.kienhoang.dualsubreplay.translation.GoogleWebTranslator
 import com.kienhoang.dualsubreplay.translation.OnDeviceTranslator
 import com.kienhoang.dualsubreplay.ui.GOOGLE_TRANSLATION_CHOICE
@@ -87,7 +92,7 @@ internal fun ListeningRecallCard(
     causeScopes: Map<String, Map<String, Set<String>>>,
     onSetCauses: (String, WeaknessKey?, Set<String>) -> Unit,
     onHint: (Int) -> Unit,
-    onSaveDraft: (String) -> Unit,
+    onSaveDraft: (ListeningPack, ListeningLine, String) -> Unit,
     onSaveInsight: (String, String, String) -> Unit,
     onOpenReview: () -> Unit,
     onOpenRaw: (String, String) -> Unit,
@@ -102,8 +107,28 @@ internal fun ListeningRecallCard(
     val finished = current && playback.finished
     val error = playback.error.takeIf { current }
 
-    var answer by remember(pack.id, line.id) {
-        mutableStateOf(progress.draft ?: progress.lastAnswer)
+    // Bind the editable text and saved value to this exact line. A disposal callback
+    // for an old line must never write into the newly selected line.
+    val draft = remember(pack.id, line.id, line.en) {
+        RecallDraft(progress.draft ?: progress.lastAnswer)
+    }
+    var answer by draft.text
+    fun saveDraft() = draft.flush { onSaveDraft(pack, line, it) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // Save after a pause, not on every keystroke (the existing store commits an atomic snapshot).
+    LaunchedEffect(draft, answer) {
+        delay(750)
+        saveDraft()
+    }
+    DisposableEffect(draft, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) saveDraft()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            saveDraft()
+        }
     }
     var lastChecked by remember(pack.id, line.id) {
         mutableStateOf(if (progress.attempts > 0) progress.lastAnswer else null)
@@ -183,7 +208,7 @@ internal fun ListeningRecallCard(
     }
     PracticeAdvanceAfterFeedback(pack.id to line.id, advancePending && (autoNext || isSitcom)) {
         advancePending = false
-        onSaveDraft(answer)
+        saveDraft()
         onAutoAdvance()
     }
 
@@ -291,7 +316,7 @@ internal fun ListeningRecallCard(
                     OutlinedButton(
                         enabled = nextIndex != null,
                         onClick = {
-                            onSaveDraft(answer)
+                            saveDraft()
                             nextIndex?.let(onPlayLine)
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -383,7 +408,7 @@ internal fun ListeningRecallCard(
             ) {
                 OutlinedButton(
                     onClick = {
-                        onSaveDraft(answer)
+                        saveDraft()
                         onPlayLine(index)
                     },
                     modifier = Modifier.weight(1f).height(42.dp).testTag("recall_replay"),
@@ -516,7 +541,7 @@ internal fun ListeningRecallCard(
                 )
                 TextButton(
                     onClick = {
-                        onSaveDraft(answer)
+                        saveDraft()
                         onToggleWrongOnly()
                     },
                     enabled = wrongOnly || failures > 0,
@@ -569,7 +594,7 @@ internal fun ListeningRecallCard(
                         )
                     val clickableModifier =
                         outlinedModifier.clickable {
-                            onSaveDraft(answer)
+                            saveDraft()
                             onPlayLine(i)
                         }
                     val accessibleModifier =
@@ -611,7 +636,7 @@ internal fun ListeningRecallCard(
                 )
                 OutlinedButton(
                     onClick = {
-                        onSaveDraft(answer)
+                        saveDraft()
                         previousIndex?.let(onPlayLine)
                     },
                     enabled = previousIndex != null,
@@ -621,7 +646,7 @@ internal fun ListeningRecallCard(
                 ) { Text("‹", style = MaterialTheme.typography.titleLarge) }
                 Button(
                     onClick = {
-                        onSaveDraft(answer)
+                        saveDraft()
                         nextIndex?.let(onPlayLine)
                     },
                     enabled = nextIndex != null,

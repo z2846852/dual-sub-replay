@@ -72,6 +72,7 @@ class Core360LessonTest {
         assertEquals(roster[54], core360NextPending(roster, 53) { it in roster.take(54) })
         assertEquals(roster[2], core360NextPending(roster, 359) { it != roster[2] })
         assertNull(core360NextPending(roster, 359) { true })
+        assertNull(core360NextPending(roster, 359) { it != roster[359] })
     }
 
     @Test fun longPressLocatesExactWordNotTheWholeDefinition() {

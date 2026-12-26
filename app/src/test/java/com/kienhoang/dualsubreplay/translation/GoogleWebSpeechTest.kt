@@ -105,7 +105,7 @@ class GoogleWebSpeechTest {
             val file = File.createTempFile("speech", ".mp3").apply { deleteOnExit() }
             val health = GoogleSpeechHealth()
             val asked = mutableListOf<String>()
-            val speech = speech(health, asked) { host -> if (host == "translate.google.com") 200 to mp3 else 429 to ByteArray(0) }
+            val speech = speech(health, asked) { host -> if (host == "translate.google.com") 200 to mp3 else 503 to ByteArray(0) }
             assertTrue(speech.record("银行", "zh", file))
             assertTrue(speech.record("你好", "zh", file))
             assertEquals(
@@ -134,7 +134,7 @@ class GoogleWebSpeechTest {
                     ) {
                         200 to mp3
                     } else {
-                        429 to ByteArray(0)
+                        503 to ByteArray(0)
                     }
                 }.record("银行", "zh", file),
             )
@@ -144,6 +144,19 @@ class GoogleWebSpeechTest {
             val asked = mutableListOf<String>()
             assertTrue(speech(restarted, asked) { 200 to mp3 }.record("你好", "zh", file))
             assertEquals(listOf("clients5.google.com:你好"), asked)
+        }
+
+    @Test fun explicitThrottlingDoesNotRetryAcrossHostsDuringCooldown() =
+        runBlocking {
+            val file = File.createTempFile("speech", ".mp3").apply { deleteOnExit() }
+            val health = GoogleSpeechHealth()
+            val asked = mutableListOf<String>()
+            val limited = speech(health, asked) { 429 to ByteArray(0) }
+            assertFalse(limited.record("hello", "en", file))
+            assertTrue(health.isResting())
+            assertEquals(listOf("translate.googleapis.com:hello"), asked)
+            assertFalse(limited.record("world", "en", file))
+            assertEquals(1, asked.size)
         }
 
     @Test fun whenNoAddressAnswersThePhoneSpeaksAtOnceForTwoMinutes() =

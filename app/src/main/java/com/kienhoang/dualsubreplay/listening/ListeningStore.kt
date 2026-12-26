@@ -238,19 +238,18 @@ internal class ListeningStore(
             val e = events.optJSONObject(i) ?: continue
             if (!e.optBoolean("deleted") && ListeningSyncPolicy.mayUpload(e.optBoolean("synced"))) pending++
             if (e.optBoolean("deleted") && e.optBoolean("synced")) pending++
-            val word = e.optString("word").lowercase()
-            if (e.optString("type") == "saved") savedWords.add(word)
+            if (e.optString("type") == "saved" && !e.optBoolean("deleted"))
+                savedWords.add(resolvedSavedEvent(e).optString("word").lowercase())
         }
-        val memories = root.optJSONObject("memory") ?: JSONObject()
         val now = System.currentTimeMillis()
         val due =
             savedWords.count { word ->
-                val card = memories.optJSONObject(word)
+                val card = currentSavedMemory(word)
                 card != null && card.optLong("due_at", Long.MAX_VALUE) <= now
             }
         val unsettled =
             savedWords.count { word ->
-                val card = memories.optJSONObject(word)
+                val card = currentSavedMemory(word)
                 card == null || memoryFromJson(card)?.established != true
             }
         return ListeningSnapshot(
@@ -366,14 +365,22 @@ internal class ListeningStore(
                 rows.map { it.optString("item_id") + "/" + it.optString("mode") }.distinct().size
             }
         val library = WeaknessIndex.build(events,snapshot().packs,root.optJSONArray("ai_weaknesses") ?: JSONArray())
-        val unified = catalog.copy(words=UnifiedVocabulary.build(catalog.words,events,reports,library))
-        val progress = PracticalStats.progress(events).toMutableList()
+        val unified = catalog.copy(words=UnifiedVocabulary.build(catalog.words,events.map(::resolvedSavedEvent),reports,library))
+        val legacyRepair = root.optJSONObject("saved_source_repaired_at") ?: JSONObject()
+        val cutoffs = legacyRepair.keys().asSequence().associate { word ->
+            ("local-" + practicalDigest(ListeningRecallCheck.answerKey(word) + "\u0000").take(32)) to legacyRepair.optLong(word)
+        }
+        // Review identities before a proven legacy collision are ambiguous, not evidence for either spelling.
+        // Keep every original event and omit only those stale grades from the active schedule.
+        val progress = PracticalStats.progress(events.filter { row ->
+            val cutoff = cutoffs[row.optString("item_id")] ?: 0L
+            cutoff == 0L || WeaknessIndex.eventMillis(row.optString("created_at")) > cutoff
+        }).toMutableList()
         // Legacy audio cards only measured whether the sound was recognized. Carry their due
         // dates into the unresolved collection entry, not into a confirmed meaning or active skill.
-        val oldMemory = root.optJSONObject("memory")
         for (word in unified.words.filter { it.id.startsWith("local-") && it.meaning.isBlank() }) {
             if(progress.any { it.id==word.id && it.mode=="audio" }) continue
-            val old = memoryFromJson(oldMemory?.optJSONObject(word.phrase.lowercase())) ?: continue
+            val old = memoryFromJson(currentSavedMemory(word.phrase.lowercase())) ?: continue
             progress.add(PracticalProgress(word.id,"audio",old,false))
         }
         return PracticalSnapshot(unified,raw,reports,progress,counts,
@@ -419,15 +426,16 @@ internal class ListeningStore(
     }
 
     /** Meaning and speech recognition share the existing immutable outbox, but use distinct modes. */
-    @Synchronized fun recordCore360Practice(word: String) {
-        val now = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
+    @Synchronized fun recordCore360Practice(word: String, completedAt: Long = System.currentTimeMillis()) {
+        val completed = java.time.Instant.ofEpochMilli(completedAt)
+        val now = completed.atZone(OverviewStats.learningZone).toLocalDate().toString()
         val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
         val id = "core360:" + word
         if ((0 until events.length()).any { i ->
             events.optJSONObject(i)?.let { it.optString("type") == "core360_follow" &&
                 it.optString("item_id") == id && OverviewStats.dateOf(it.optString("created_at")) == now } == true
         }) return
-        events.put(event("core360_follow", word, "practical-vocabulary", id).put("item_id", id))
+        events.put(event("core360_follow", word, "practical-vocabulary", id).put("item_id", id).put("created_at", completed.toString()))
         changedRecall()
     }
 
@@ -477,6 +485,18 @@ internal class ListeningStore(
             .put("skill",skill).put("item_id",id).put("mode",mode)
             .put("grade",if (passed) 3 else 1).put("passed",passed)
             .put("self_assessed",mode in setOf("meaning","audio","active"))
+        if (mode == "reading" || mode == "meaning_listening") {
+            // Distinguish reviewed/shared answers from the first recorded exposure. The
+            // two modes retain separate practice history but are not independent tests.
+            val prior = (0 until events.length()).any { index ->
+                events.optJSONObject(index)?.let { existing ->
+                    !existing.optBoolean("deleted") && existing.optString("type") == "practical_review" &&
+                        existing.optString("item_id") == id &&
+                        existing.optString("mode") in setOf("reading", "meaning_listening")
+                } == true
+            }
+            row.put("prior_recorded_exposure", prior)
+        }
         if(skill=="vocabulary") {
             val word=practicalSnapshot().content.words.firstOrNull { it.id==id }
             if(word!=null) row.put("word",word.phrase).put("meaning",word.meaning).put("reference",word.example)
@@ -1045,8 +1065,7 @@ internal class ListeningStore(
         pack: ListeningPack,
         line: ListeningLine,
     ) {
-        val clean = word.lowercase().trim().replace(Regex("[^a-z'-]"), "")
-        if (!clean.matches(Regex("[a-z][a-z'-]{0,49}"))) return
+        val clean = collectedPhrase(word) ?: return
         val items = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
         // One event per word in a sentence; repeated taps are not additional learning evidence.
         if ((0 until items.length()).any {
@@ -1057,8 +1076,9 @@ internal class ListeningStore(
         ) {
             return
         }
-        items.put(event("saved", clean, pack.id, line.id).put("sentence", line.en))
-        persist()
+        items.put(event("saved", clean, pack.id, line.id).put("phrase_raw", word)
+            .put("sentence", line.en).put("translation", line.zh).put("source_title", pack.title))
+        changedRecall()
     }
 
     /**
@@ -1070,39 +1090,66 @@ internal class ListeningStore(
      */
     @Synchronized fun importSavedVocabulary(words: List<SavedWord>): Int {
         val events = root.optJSONArray("events") ?: JSONArray().also { root.put("events", it) }
-        val knownIds = HashSet<String>()
+        val observed = HashMap<String, MutableList<JSONObject>>()
         val knownOfflineSentences = HashSet<String>()
         for (i in 0 until events.length()) {
             val e = events.optJSONObject(i) ?: continue
             if (e.optString("type") != "saved") continue
-            e.optString("source_word_id").takeIf { it.isNotBlank() }?.let(knownIds::add)
-            if (e.optString("dialogue_id") != "youtube") {
+            e.optString("source_word_id").takeIf { it.isNotBlank() }?.let { id ->
+                observed.getOrPut(id) { mutableListOf() }.add(e)
+            }
+            if (e.optString("dialogue_id") != "youtube" && e.optString("video_id").isBlank()) {
                 knownOfflineSentences += e.optString("word") + "\u0000" + e.optString("sentence")
             }
         }
+        val sourceMetadata = root.optJSONObject("saved_source_metadata") ?: JSONObject()
+        val repairedAt = root.optJSONObject("saved_source_repaired_at") ?: JSONObject()
+        var updated = false
         var added = 0
         for (entry in words) {
-            if (entry.wordLanguage.lowercase().substringBefore('-') != "en") continue
-            val clean = entry.word.lowercase().trim().replace(Regex("[^a-z'-]"), "")
-            if (!clean.matches(Regex("[a-z][a-z'-]{0,49}"))) continue
-            if (entry.id in knownIds) continue
-            // An offline word already created its own saved event before the canonical DB save.
+            val metadata = VocabularySource.metadata(entry) ?: continue
+            val clean = collectedPhrase(entry.word) ?: continue
+            val previous = observed[entry.id].orEmpty()
+            if (previous.isNotEmpty()) {
+                if (previous.any { VocabularySource.resolved(it, metadata) !== it } &&
+                    sourceMetadata.optJSONObject(entry.id)?.toString() != metadata.toString()) {
+                    sourceMetadata.put(entry.id, metadata)
+                    previous.forEach { event ->
+                        val original = event.optString("word")
+                        val resolved = VocabularySource.resolved(event, metadata).optString("word")
+                        if (original != resolved && original.isNotBlank() && !repairedAt.has(original)) {
+                            repairedAt.put(original, System.currentTimeMillis())
+                        }
+                    }
+                    updated = true
+                }
+                continue
+            }
+            // An offline source already saved at pack/line identity, not a second exposure.
             if (entry.videoId == null && (clean + "\u0000" + entry.sentence) in knownOfflineSentences) continue
             val source = if (entry.videoId.isNullOrBlank()) "practice" else "youtube"
-            events.put(
-                event("saved", clean, source, entry.id)
-                    .put("source", source)
-                    .put("source_word_id", entry.id)
-                    .put("sentence", entry.sentence)
-                    .put("translation", entry.translatedSentence.orEmpty())
-                    .put("video_id", entry.videoId.orEmpty())
-                    .put("source_title", entry.sourceTitle.orEmpty()),
-            )
-            knownIds += entry.id
+            val row = event("saved", clean, source, entry.id).put("source", source)
+            metadata.keys().forEach { name -> row.put(name, metadata.get(name)) }
+            events.put(row)
+            observed.getOrPut(entry.id) { mutableListOf() }.add(row)
             added++
         }
-        if (added > 0) persist()
+        if (updated || added > 0) {
+            root.put("saved_source_metadata", sourceMetadata)
+            root.put("saved_source_repaired_at", repairedAt)
+            changedRecall()
+        }
         return added
+    }
+
+    private fun resolvedSavedEvent(event: JSONObject): JSONObject =
+        VocabularySource.resolved(event, root.optJSONObject("saved_source_metadata")
+            ?.optJSONObject(event.optString("source_word_id")))
+
+    private fun currentSavedMemory(word: String): JSONObject? {
+        val saved = root.optJSONObject("memory")?.optJSONObject(word) ?: return null
+        val repair = root.optJSONObject("saved_source_repaired_at")?.optLong(word) ?: 0L
+        return saved.takeIf { repair == 0L || it.optLong("last_review") > repair }
     }
 
     @Synchronized fun reviewCandidates(): List<String> {
@@ -1110,18 +1157,17 @@ internal class ListeningStore(
         val saved =
             (0 until events.length())
                 .map { events.getJSONObject(it) }
-                .filter { it.optString("type") == "saved" }
-                .map { it.optString("word") }
+                .filter { it.optString("type") == "saved" && !it.optBoolean("deleted") }
+                .map { resolvedSavedEvent(it).optString("word") }
                 .distinct()
-        val memories = root.optJSONObject("memory") ?: JSONObject()
         val now = System.currentTimeMillis()
         return saved
             .filter { word ->
-                val card = memories.optJSONObject(word)
+                val card = currentSavedMemory(word)
                 card == null || card.optLong("due_at", Long.MAX_VALUE) <= now
             }.sortedWith(
                 compareBy<String> { word ->
-                    val card = memories.optJSONObject(word)
+                    val card = currentSavedMemory(word)
                     // Due reviews first, then completely new cards.
                     card?.optLong("due_at", Long.MAX_VALUE) ?: Long.MAX_VALUE
                 }.thenBy { it },
@@ -1150,9 +1196,15 @@ internal class ListeningStore(
         val normalized = word.lowercase()
         val memories = root.optJSONObject("memory") ?: JSONObject().also { root.put("memory", it) }
         val now = System.currentTimeMillis()
+        val previous = memories.optJSONObject(normalized)
+        if (previous != null && currentSavedMemory(normalized) == null) {
+            val archive = root.optJSONObject("saved_source_legacy_memory") ?: JSONObject()
+            if (!archive.has(normalized)) archive.put(normalized, JSONObject(previous.toString()))
+            root.put("saved_source_legacy_memory", archive)
+        }
         val result =
             Fsrs6.review(
-                memoryFromJson(memories.optJSONObject(normalized)),
+                memoryFromJson(currentSavedMemory(normalized)),
                 grade,
                 now,
                 LocalDate.now(ZoneId.of("Asia/Shanghai")).toString(),

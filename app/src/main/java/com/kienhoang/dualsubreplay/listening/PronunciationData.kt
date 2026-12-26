@@ -348,6 +348,20 @@ internal class PronunciationStore private constructor(
             change { root ->
                 val entry = root.words().first { it.wordId() == id }
                 if (replaced.isNotEmpty()) {
+                    // A valid recording was real practice even if today's re-record replaces
+                    // yesterday's unsent draft. Preserve only its activity provenance in the
+                    // same transaction, not the old WAV, transcript or upload eligibility.
+                    val history = entry.optJSONArray("practice_history") ?: JSONArray().also {
+                        entry.put("practice_history", it)
+                    }
+                    val known = history.rows().mapTo(HashSet()) { it.optString("attempt_id") }
+                    entry.attempts().filter { it.getString("attempt_id") in replaced }.forEach { old ->
+                        val oldId = old.getString("attempt_id")
+                        if (known.add(oldId)) history.put(JSONObject()
+                            .put("attempt_id", oldId)
+                            .put("created_at", old.optString("created_at"))
+                            .put("audio_sha256", old.optString("audio_sha256")))
+                    }
                     entry.put("attempts", JSONArray(entry.attempts().filterNot { it.getString("attempt_id") in replaced }))
                 }
                 entry.getJSONArray("attempts")

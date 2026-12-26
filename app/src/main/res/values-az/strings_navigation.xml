@@ -13,4 +13,5 @@
     <string name="navigation_github_repository">GitHub reposuna baxın</string>
     <string name="navigation_loading_license">Lisenziya yüklənir…</string>
     <string name="navigation_license_summary">DualSub Replay © 2026 Hoang Trung Kien. Tətbiq MIT Lisenziyası ilə yayılan pulsuz proqramdır və heç bir zəmanət vermir. Daxil etdiyi kitabxanaların lisenziyaları aşağıdadır; tam siyahı GitHub reposundakı THIRD_PARTY_NOTICES.md faylındadır.</string>
+    <string name="navigation_original_repository">Orijinal müəllifin repozitoriyası (xarici keçid)</string>
 </resources>

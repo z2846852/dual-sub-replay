@@ -37,16 +37,18 @@ internal object UnifiedVocabulary {
         val words = LinkedHashMap<String,PracticalWord>()
         catalog.forEach { words[it.id]=it }
         fun norm(s:String)=ListeningRecallCheck.answerKey(s)
-        fun add(phrase:String,meaning:String,example:String,translation:String,category:String,scene:String) {
+        fun add(phrase:String,meaning:String,example:String,translation:String,category:String,scene:String,
+            context: VocabularyContext? = null) {
             val key=norm(phrase)
             if(key.isBlank() || key.length>200) return
             val known = words.values.firstOrNull { norm(it.phrase)==key && meaning.isNotBlank() && it.meaning==meaning }
-            if(known!=null) return
             // A collected word with unknown sense stays separate; never treat a sentence translation as its definition.
-            val id="local-"+practicalDigest(key+"\u0000"+meaning).take(32)
-            val previous=words[id]
-            if(previous==null) words[id]=PracticalWord(id,phrase,meaning,example,translation,category,scene)
-            else if(previous.example.isBlank() && example.isNotBlank()) words[id]=previous.copy(example=example,translation=translation)
+            val id=known?.id ?: ("local-"+practicalDigest(key+"\u0000"+meaning).take(32))
+            val previous=words[id] ?: PracticalWord(id,phrase,meaning,example,translation,category,scene)
+            val contexts=(previous.contexts + listOfNotNull(context)).distinctBy { it.key }
+            words[id]=if(previous.example.isBlank() && example.isNotBlank())
+                previous.copy(example=example,translation=translation,contexts=contexts)
+            else previous.copy(contexts=contexts)
         }
         for(e in events.filter { !it.optBoolean("deleted") && it.optString("type") == "practical_review" &&
             it.optString("source") == "dictionary-practice" }) {
@@ -59,11 +61,19 @@ internal object UnifiedVocabulary {
         }
         for(e in events.filter { !it.optBoolean("deleted") && it.optString("type")=="saved" }) {
             val phrase=e.optString("word")
-            add(phrase,"",e.optString("sentence"),e.optString("translation"),"收藏 · 词义待整理","原有收藏")
+            add(phrase,"",e.optString("sentence"),e.optString("translation"),"收藏 · 词义待整理","原有收藏",VocabularySource.context(e))
         }
         for(item in library.items.filter { !it.inputOnly && "unknown_meaning" in it.trainingCauses }) {
-            val first=item.trainingEvidence.firstOrNull()
-            if(item.key.type in setOf("replace","missing")) add(item.key.expected,"",first?.reference.orEmpty(),"","听力错词 · 词义待整理","听力")
+            if(item.key.type !in setOf("replace","missing")) continue
+            for (e in item.trainingEvidence) {
+                val original=item.examples.firstOrNull { it.key==e.lineKey && it.line.en==e.reference }
+                val source=VocabularyContext(e.id, source=if(e.inferredReference) "缓存原句 · 稍后核验" else "主动错因",
+                    sentence=e.reference, translation=original?.line?.zh.orEmpty(),
+                    sourceTitle=original?.pack?.title.orEmpty(), packId=original?.pack?.id.orEmpty(),
+                    lineId=original?.line?.id.orEmpty())
+                add(item.key.expected,"",e.reference,source.translation,"听力错词 · 词义待整理","听力",
+                    source.takeIf { it.sentence.isNotBlank() })
+            }
         }
         val raw=events.filter { !it.optBoolean("deleted") && it.optString("type")=="raw_note" }.associateBy { it.optString("id") }
         for(report in feedback) {
@@ -80,6 +90,7 @@ internal data class AdaptiveTask(
     val expected:String="",val audio:String="",val options:List<String> = emptyList(),
     val detail:String="",val context:String="",val sourceId:String="",val exampleKey:String="",
     val selfAssessed:Boolean=false,
+    val seenBefore:Boolean=false,
 )
 internal object AdaptivePlanner {
     private fun id(vararg parts:String)="adaptive-"+practicalDigest(parts.joinToString("\u0000")).take(32)
@@ -147,14 +158,34 @@ internal object AdaptivePlanner {
                 when(m) {"meaning"->w.phrase;"audio"->"先听，判断能否认出";else->w.meaning},
                 if(m=="meaning") w.meaning else w.phrase,if(m=="audio") w.phrase else "",
                 detail=w.example+"\n"+w.translation,selfAssessed=true,sourceId=w.id) }
-        val reads=snapshot.content.readings.filter { snapshot.due(it.id,"reading") }.map { p ->
-            AdaptiveTask(p.id,"reading","阅读 · "+p.title,p.question,p.options[p.correct],options=p.options,
-                detail=p.explanation,context=p.text,sourceId=p.id)
-        }
-        val listens=snapshot.content.readings.filter { snapshot.due(it.id,"meaning_listening") }.map { p ->
-            AdaptiveTask(p.id,"meaning_listening","听力理解",p.question,p.options[p.correct],p.text,p.options,
-                p.explanation,sourceId=p.id)
-        }
+        // Reading and listening reuse the exact question/answer. Never reveal an answer in
+        // one mode and immediately score it in the other as a second task in this session.
+        // Prefer the unpracticed mode, then whichever review is older; new passages start with listening.
+        val comprehension = snapshot.content.readings.mapNotNull { p ->
+            val listen = snapshot.state(p.id,"meaning_listening")
+            val read = snapshot.state(p.id,"reading")
+            val dueListen = snapshot.due(p.id,"meaning_listening")
+            val dueRead = snapshot.due(p.id,"reading")
+            val mode = when {
+                !dueListen && !dueRead -> return@mapNotNull null
+                !dueRead -> "meaning_listening"
+                !dueListen -> "reading"
+                listen == null -> "meaning_listening"
+                read == null -> "reading"
+                listen.memory.dueAt <= read.memory.dueAt -> "meaning_listening"
+                else -> "reading"
+            }
+            val seen = listen != null || read != null
+            val task = if (mode == "reading")
+                AdaptiveTask(p.id,mode,"阅读 · "+p.title,p.question,p.options[p.correct],options=p.options,
+                    detail=p.explanation,context=p.text,sourceId=p.id,seenBefore=seen)
+            else AdaptiveTask(p.id,mode,"听力理解",p.question,p.options[p.correct],p.text,p.options,
+                p.explanation,sourceId=p.id,seenBefore=seen)
+            // Also protect duplicate imports with a different ID but identical question and source.
+            practicalDigest(p.text.trim() + "\u0000" + p.question.trim() + "\u0000" + p.options[p.correct]) to task
+        }.distinctBy { it.first }.map { it.second }
+        val reads = comprehension.filter { it.mode == "reading" }
+        val listens = comprehension.filter { it.mode == "meaning_listening" }
         // Rough item budget, not a timer or a forced daily requirement. Rebalance when a category runs dry.
         val groups=listOf(words,allWeak,listens,reads)
         val cursors=IntArray(groups.size)

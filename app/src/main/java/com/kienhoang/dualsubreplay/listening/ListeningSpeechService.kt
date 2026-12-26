@@ -40,6 +40,12 @@ internal data class ListeningPlaybackState(
     val finished: Boolean = false,
 )
 
+internal fun ListeningPlaybackState.retryFailure(message: String): ListeningPlaybackState =
+    copy(
+        playing = false, paused = true, error = message, finished = false, voiceName = null,
+        spokenStart = 0, spokenEnd = 0, hasWordTimings = false,
+    )
+
 /** Kept outside Compose so the foreground Service can update the current line. */
 internal object ListeningPlayback {
     val state = MutableStateFlow(ListeningPlaybackState())
@@ -79,8 +85,8 @@ internal object ListeningPlayback {
 
 /**
  * Background dialogue playback. Prefers the same Google web voice as Practice when connected,
- * keeps successful MP3 recordings for later offline listening, and falls back to installed Android
- * TTS on network errors/unsupported long sentences. Never changes YouTube's playback.
+ * keeps successful MP3 recordings for later offline listening. Android TTS is used only when
+ * selected in settings or explicitly requested after an error. Never changes YouTube's playback.
  */
 internal class ListeningSpeechService :
     Service(),
@@ -113,6 +119,11 @@ internal class ListeningSpeechService :
     private var player: MediaPlayer? = null
     private var natural: ListeningNaturalVoice? = null
     private var generation = 0L
+    // A fallback is an explicit choice for this playback session; pause/resume must not switch it.
+    private var useLocalVoice = false
+    private var pendingLocalGeneration: Long? = null
+    private var playerPrepared = false
+    private var destroyed = false
 
     override fun onCreate() {
         super.onCreate()
@@ -141,20 +152,21 @@ internal class ListeningSpeechService :
         }
         if (intent?.action == TRY_LOCAL) {
             if (pack != null && !running) {
+                useLocalVoice = true
                 running = true
-                ListeningPlayback.state.value =
-                    ListeningPlayback.state.value.copy(playing = true, paused = false, error = null)
-                speakLocal()
+                speakLine()
             }
             return START_NOT_STICKY
         }
         if (intent?.action == RESUME) {
             if (pack != null && !running) {
                 running = true
-                if (player != null) {
-                    runCatching { player?.start() }.onFailure { speakLine() }
-                    ListeningPlayback.state.value =
-                        ListeningPlayback.state.value.copy(playing = true, paused = false)
+                val media = player
+                if (media != null && playerPrepared) {
+                    runCatching { media.start() }.onSuccess {
+                        ListeningPlayback.state.value =
+                            ListeningPlayback.state.value.copy(playing = true, paused = false, error = null)
+                    }.onFailure { pauseForRetry("缓存音频无法恢复，请重试或选择本机语音。") }
                 } else {
                     speakLine()
                 }
@@ -167,6 +179,8 @@ internal class ListeningSpeechService :
             pack = parsed
             index = intent.getIntExtra(LINE, 0).coerceIn(0, parsed.lines.lastIndex)
             oneShot = intent.getBooleanExtra(ONE_SHOT, false)
+            useLocalVoice = !getSharedPreferences("dual_sub_preferences", MODE_PRIVATE)
+                .getBoolean("listening_natural_voice", true)
             running = true
             cancelCurrentAudio()
             ListeningPlayback.state.value = ListeningPlaybackState(parsed.id, index, true)
@@ -179,8 +193,13 @@ internal class ListeningSpeechService :
     }
 
     override fun onInit(status: Int) {
+        // A failing engine can call onInit before TextToSpeech's constructor returns.
+        handler.post { if (!destroyed) finishLocalInitialization(status) }
+    }
+
+    private fun finishLocalInitialization(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
-            reportError("系统 TTS 初始化失败，请检查语音引擎")
+            localInitializationFailed("系统 TTS 初始化失败，请检查语音引擎")
             return
         }
         val engine = tts ?: return
@@ -197,7 +216,7 @@ internal class ListeningSpeechService :
                         .thenByDescending { it.locale.country == "US" },
                 )?.firstOrNull()
         if (voice == null || engine.setVoice(voice) < TextToSpeech.SUCCESS) {
-            reportError("未找到离线英语语音包，请在系统文字转语音设置中下载")
+            localInitializationFailed("未找到离线英语语音包，请在系统文字转语音设置中下载")
             return
         }
         voiceName = voice.name
@@ -234,14 +253,24 @@ internal class ListeningSpeechService :
                 override fun onError(utteranceId: String?) {
                     handler.post {
                         if (running && utteranceId == activeUtterance) {
-                            reportError("TTS 朗读失败，检查离线语音包")
+                            pauseForRetry("TTS 朗读失败，检查离线语音包")
                         }
                     }
                 }
             },
         )
         ready = true
-        if (running) speakLocal()
+        if (running && useLocalVoice && pendingLocalGeneration == generation) speakLocal()
+    }
+
+    private fun localInitializationFailed(message: String) {
+        val requested = running && useLocalVoice && pendingLocalGeneration == generation
+        ready = false
+        pendingLocalGeneration = null
+        runCatching { tts?.shutdown() }
+        tts = null
+        // A stale local initialization must not stop another, now-playing Google request.
+        if (requested) pauseForRetry(message)
     }
 
     private fun speakLine() {
@@ -250,13 +279,12 @@ internal class ListeningSpeechService :
         val line = current.lines.getOrNull(index) ?: return stopNow()
         cancelCurrentAudio()
         val requestId = generation
-        val preferOnline = getSharedPreferences("dual_sub_preferences", MODE_PRIVATE)
-            .getBoolean("listening_natural_voice", true)
+        val preferOnline = !useLocalVoice
         ListeningPlayback.state.value = ListeningPlaybackState(
             current.id,
             index,
             true,
-            voiceName = if (preferOnline) "Google 自然发音（优先）" else voiceName,
+            voiceName = if (preferOnline) "正在准备 Google 合成发音" else "正在准备本机语音",
         )
         getSystemService(NotificationManager::class.java).notify(NOTICE, notification())
         if (!preferOnline) {
@@ -267,60 +295,65 @@ internal class ListeningSpeechService :
             val file = (natural ?: ListeningNaturalVoice(this@ListeningSpeechService).also { natural = it })
                 .cachedOrDownload(line.en)
             if (!running || generation != requestId) return@launch
-            if (file != null && playRecording(file, requestId)) return@launch
-            // Do not silently swap the learning voice. The user may explicitly try the phone TTS.
-            running = false
-            ListeningPlayback.state.value =
-                ListeningPlayback.state.value.copy(
-                    playing = false,
-                    paused = true,
-                    error = "未缓存且 Google 发音暂不可用",
-                    voiceName = null,
-                )
+            if (file != null) {
+                playRecording(file, requestId)
+            } else {
+                // Explicit choice: a failed download has not completed this listening line.
+                pauseForRetry("未缓存且 Google 发音暂不可用")
+            }
         }
     }
 
-    /** Plays the cached Google MP3; returns false on an Android media decoder failure. */
-    private fun playRecording(file: java.io.File, requestId: Long): Boolean {
-        return try {
+    /** Starts preparing the cached Google MP3 without blocking the UI thread. */
+    private fun playRecording(file: java.io.File, requestId: Long) {
+        try {
             val media = MediaPlayer()
+            player = media
+            playerPrepared = false
             media.setDataSource(file.absolutePath)
-            media.setOnCompletionListener {
-                if (running && requestId == generation) nextLine()
+            media.setOnCompletionListener { completed ->
+                if (running && requestId == generation && player === completed) nextLine()
             }
-            media.setOnErrorListener { _, _, _ ->
-                if (running && requestId == generation) {
-                    releasePlayer()
-                    speakLocal()
+            media.setOnErrorListener { failed, _, _ ->
+                if (requestId == generation && player === failed) {
+                    // Decoder errors follow the same explicit retry path as network errors.
+                    // Never automatically replay as a different voice.
+                    pauseForRetry("Google 缓存音频播放失败，请重试或选择本机语音。")
                 }
                 true
             }
-            media.prepare()
-            if (!running || requestId != generation) {
-                media.release()
-                false
-            } else {
-                player = media
-                ListeningPlayback.state.value = ListeningPlayback.state.value.copy(
-                    voiceName = "Google 自然发音 · 已缓存可离线播放",
-                )
-                media.start()
-                true
+            media.setOnPreparedListener { prepared ->
+                if (running && requestId == generation && player === prepared) {
+                    playerPrepared = true
+                    runCatching { prepared.start() }.onSuccess {
+                        ListeningPlayback.state.value = ListeningPlayback.state.value.copy(
+                            voiceName = "Google 合成发音 · 已缓存可离线播放",
+                        )
+                    }.onFailure {
+                        pauseForRetry("Google 缓存音频播放失败，请重试或选择本机语音。")
+                    }
+                }
             }
+            media.prepareAsync()
         } catch (_: Exception) {
-            releasePlayer()
-            false
+            if (requestId == generation) pauseForRetry("Google 缓存音频播放失败，请重试或选择本机语音。")
         }
     }
 
-    /** Used when offline, a sentence is longer than Google's request limit, or Google is down. */
+    /** Used only after the learner chose this playback source. */
     private fun speakLocal() {
-        if (!running) return
+        if (!running || !useLocalVoice) return
+        pendingLocalGeneration = generation
         if (tts == null) {
-            tts = TextToSpeech(this, this)
+            try {
+                tts = TextToSpeech(this, this)
+            } catch (_: Exception) {
+                localInitializationFailed("系统 TTS 初始化失败，请检查语音引擎")
+            }
             return
         }
         if (!ready) return
+        pendingLocalGeneration = null
         val current = pack ?: return
         val line = current.lines.getOrNull(index) ?: return stopNow()
         val utteranceId = "${current.id}:${index}:${++utteranceGeneration}"
@@ -329,10 +362,10 @@ internal class ListeningSpeechService :
             playing = true,
             paused = false,
             error = null,
-            voiceName = voiceName ?: "本机 TTS",
+            voiceName = voiceName?.let { "本机语音 · $it" } ?: "本机 TTS",
         )
-        val result = tts?.speak(line.en, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-        if (result != TextToSpeech.SUCCESS) reportError("离线发音失败")
+        val result = runCatching { tts?.speak(line.en, TextToSpeech.QUEUE_FLUSH, null, utteranceId) }.getOrNull()
+        if (result != TextToSpeech.SUCCESS) pauseForRetry("离线发音失败")
     }
 
     private fun nextLine() {
@@ -360,6 +393,7 @@ internal class ListeningSpeechService :
     private fun releasePlayer() {
         val old = player
         player = null
+        playerPrepared = false
         runCatching { old?.release() }
     }
 
@@ -368,8 +402,9 @@ internal class ListeningSpeechService :
         speechJob?.cancel()
         speechJob = null
         activeUtterance = null
+        pendingLocalGeneration = null
         releasePlayer()
-        tts?.stop()
+        runCatching { tts?.stop() }
     }
 
     private fun notification(): android.app.Notification {
@@ -391,7 +426,8 @@ internal class ListeningSpeechService :
             .Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_app_logo_mark)
             .setContentTitle(pack?.title ?: "离线英语听力")
-            .setContentText(pack?.lines?.getOrNull(index)?.en ?: "正在朗读")
+            // A notification on a blind-recall screen must not reveal the sentence.
+            .setContentText(if (oneShot) "正在练习第 ${index + 1} 句" else pack?.lines?.getOrNull(index)?.en ?: "正在朗读")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -403,17 +439,26 @@ internal class ListeningSpeechService :
     private fun pauseNow() {
         if (!running) return
         running = false
-        if (player != null) {
-            player?.pause()
+        val media = player
+        if (media != null && playerPrepared) {
+            if (runCatching { media.pause() }.isFailure) {
+                pauseForRetry("暂停音频失败，请重试或选择本机语音。")
+                return
+            }
         } else {
-            // Downloading may still complete in the background; never play after pause.
-            generation++
-            speechJob?.cancel()
-            speechJob = null
-            activeUtterance = null
-            tts?.stop()
+            // Preparing/downloading or TTS startup can complete later: cancel this generation.
+            cancelCurrentAudio()
         }
         ListeningPlayback.state.value = ListeningPlayback.state.value.copy(playing = false, paused = true)
+        getSystemService(NotificationManager::class.java).notify(NOTICE, notification())
+    }
+
+    private fun pauseForRetry(message: String) {
+        // Keep the same pack/index and foreground service so the existing retry button works.
+        // Invalidate pending callbacks before announcing the error to the UI.
+        running = false
+        cancelCurrentAudio()
+        ListeningPlayback.state.value = ListeningPlayback.state.value.retryFailure(message)
         getSystemService(NotificationManager::class.java).notify(NOTICE, notification())
     }
 
@@ -436,6 +481,8 @@ internal class ListeningSpeechService :
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        destroyed = true
+        handler.removeCallbacksAndMessages(null)
         cancelCurrentAudio()
         scope.cancel()
         tts?.shutdown()

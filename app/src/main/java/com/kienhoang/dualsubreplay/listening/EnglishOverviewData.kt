@@ -55,8 +55,9 @@ internal data class EnglishOverviewData(
     val calendarDays: List<OverviewDay> = days,
 )
 internal object OverviewStats {
+    val learningZone: ZoneId = ZoneId.of("Asia/Shanghai")
     fun dateOf(raw: String): String? = runCatching {
-        java.time.OffsetDateTime.parse(raw).atZoneSameInstant(ZoneId.of("Asia/Shanghai")).toLocalDate().toString()
+        java.time.OffsetDateTime.parse(raw).atZoneSameInstant(learningZone).toLocalDate().toString()
     }.getOrNull()
     fun daily(events: List<JSONObject>, today: LocalDate, count: Int): List<OverviewDay> {
         require(count in 1..366)

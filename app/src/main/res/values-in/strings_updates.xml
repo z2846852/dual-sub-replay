@@ -41,4 +41,5 @@
     <string name="updates_security_details">Apa yang diperbaiki</string>
     <string name="updates_download_details">%1$s / %2$s · %3$s/dtk</string>
     <string name="updates_download_unknown_size">Diunduh %1$s · %2$s/dtk</string>
+    <string name="updates_original_play_store_note">Halaman di Google Play milik aplikasi proyek asli, bukan fork ini.</string>
 </resources>
