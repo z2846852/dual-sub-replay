@@ -26,7 +26,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class PronunciationOverviewAction(val label: String, val enabled: Boolean = true, val run: () -> Unit)
+/** Checked settings are edited in place; ordinary actions leave the management panel. */
+internal data class PronunciationOverviewAction(
+    val label: String, val enabled: Boolean = true,
+    val checked: Boolean? = null, val testTag: String? = null, val run: () -> Unit,
+)
 internal typealias PronunciationOverviewContent = @Composable (
     List<PronunciationOverviewAction>, Boolean, String, (() -> Unit)?
 ) -> Unit

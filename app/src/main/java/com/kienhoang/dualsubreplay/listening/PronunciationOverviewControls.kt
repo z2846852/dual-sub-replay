@@ -164,9 +164,24 @@ internal fun OverviewManagementSheet(expression: Boolean, onToolsMode: (Boolean)
                 FilterChip(selected = expression, enabled = !busy, onClick = { onToolsMode(true) }, label = { Text("表达 $expressions") })
             }
             for (action in actions) {
-                OutlinedButton(onClick = { onDismiss(); action.run() }, enabled = !busy && action.enabled,
-                    modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)) {
-                    Text(action.label)
+                val enabled = !busy && action.enabled
+                val modifier = Modifier.fillMaxWidth().let { base ->
+                    action.testTag?.let { base.testTag(it) } ?: base
+                }
+                if (action.checked != null) {
+                    Row(modifier.clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .toggleable(action.checked, enabled = enabled, role = Role.Switch) { action.run() }
+                        .heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(action.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = action.checked, enabled = enabled, onCheckedChange = null)
+                    }
+                } else {
+                    OutlinedButton(onClick = { onDismiss(); action.run() }, enabled = enabled,
+                        modifier = modifier, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)) {
+                        Text(action.label)
+                    }
                 }
             }
             Text("上传只发送录音；取回评分只更新已有分析结果。待取评分不代表已有新结果。",

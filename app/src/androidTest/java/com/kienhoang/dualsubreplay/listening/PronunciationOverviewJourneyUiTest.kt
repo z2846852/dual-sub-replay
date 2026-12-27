@@ -53,11 +53,14 @@ class PronunciationOverviewJourneyUiTest {
         expressions = PronunciationStore.isolatedExpressions(temp.newFolder("expression-fixture"))
         expressions.mergeExpressions(listOf(ExpressionPrompt("E000001", "sentence", "We can bring it home.")))
     }
-    private fun show() {
+    private fun show(expectedVisible: Int = 3, expectedTotal: Int = 5) {
         compose.setContent { MaterialTheme {
             PronunciationPoolDialog(wordStoreOverride = words, expressionStoreOverride = expressions, onClose = {})
         } }
-        await("overview"); count(3)
+        await("overview")
+        compose.waitUntil(12_000) {
+            compose.onAllNodes(hasTestTag("pronunciation_overview_count") and hasText("显示 $expectedVisible / 共 $expectedTotal")).fetchSemanticsNodes().isNotEmpty()
+        }
     }
     @Test fun bothExclusionsAreIndependentAndRepresentTheActualDisplayedItems() {
         val before = words.snapshot().toString()
@@ -77,12 +80,14 @@ class PronunciationOverviewJourneyUiTest {
         assertEquals(before, words.snapshot().toString())
     }
 
-    @Test fun pendingScoreIsNotUploadAndMultipleStatusesCombineWithoutUnhidingArchive() {
-        val pcm = ByteBuffer.allocate(8044).order(ByteOrder.LITTLE_ENDIAN)
+    private fun syntheticClip(): ByteArray = ByteBuffer.allocate(8044).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(8036).put("WAVEfmt ".toByteArray())
             .putInt(16).putShort(1).putShort(1).putInt(16000).putInt(32000)
             .putShort(2).putShort(16).put("data".toByteArray()).putInt(8000)
             .apply { repeat(4000) { putShort(if (it % 16 < 8) 1600 else -1600) } }.array()
+
+    @Test fun pendingScoreIsNotUploadAndMultipleStatusesCombineWithoutUnhidingArchive() {
+        val pcm = syntheticClip()
         words.addAttempt(3, "", false, pcm, false)
         val ids = words.snapshot().allAttempts().mapTo(HashSet()) { it.second.getString("attempt_id") }
         words.prepareBatches(ids).forEach { words.markUploaded(it) }
@@ -105,7 +110,7 @@ class PronunciationOverviewJourneyUiTest {
         tag("overview_search").performTextInput("bring")
         count(2)
         // Dismiss the keyboard via its own IME action (not a fake search result); see text and E-number together.
-        tag("overview_search").performImeAction()
+        closeSystemDialogs(); Espresso.closeSoftKeyboard()
         row("3"); tag("overview_3").performClick()
         await("focus_number"); tag("focus_number").assertTextEquals("3")
         await("show_meaning"); tag("show_meaning").performClick(); await("meaning")
@@ -119,8 +124,8 @@ class PronunciationOverviewJourneyUiTest {
         back(); await("overview"); count(2)
         tag("overview_search").assertTextContains("bring")
         row("3"); row("E1")
-        top(); tag("overview_search").performTextReplacement("zzznomatch")
-        count(0); tag("overview_search").performImeAction()
+        top(); tag("overview_search").performClick().performTextReplacement("zzznomatch")
+        count(0); closeSystemDialogs(); Espresso.closeSoftKeyboard()
         tag("overview_clear_query").performClick(); count(3)
         tag("exclude_completed").assertIsOn(); tag("exclude_deferred").assertIsOn()
     }
@@ -156,5 +161,61 @@ class PronunciationOverviewJourneyUiTest {
         tag("order_SHUFFLE").assertIsSelected()
         tag("voice_SOLO").assertIsSelected()
         back(); tag("exclude_completed").assertIsOn(); tag("exclude_deferred").assertIsOn()
+    }
+
+    @Test fun cancellingDeleteGoesBackToTheSameTakeAndDoesNotSilentlyChangeTheQueue() {
+        expressions.addAttempt(1, "", false, syntheticClip(), false)
+        val before = expressions.snapshot().toString()
+        show()
+        row("E1"); tag("overview_E1").performClick(); await("focus_prompt")
+        compose.onNodeWithText("历史 1").performClick()
+        val title = hasText("E1 · 朗读历史")
+        compose.onNode(title).assertIsDisplayed()
+        val deleteInHistory = hasText("删除") and hasAnyAncestor(isDialog() and hasAnyDescendant(title))
+        compose.onNode(deleteInHistory).performClick()
+        compose.onNodeWithText("删除 E1 的本机录音？").assertIsDisplayed()
+        back()
+        compose.onNode(title).assertIsDisplayed()
+        back()
+        tag("focus_number").assertTextEquals("E1")
+        compose.onNodeWithText("回听原音").assertIsEnabled()
+        back(); await("overview"); count(3)
+        assertEquals(before, expressions.snapshot().toString())
+        assertArrayEquals(syntheticClip(), expressions.readAudio(expressions.snapshot().words().single().latest()!!))
+    }
+
+    @Test fun representative479PromptGridHasActionableWorkAtTheTop() {
+        // Deliberately match the owner's example scale, not their content, membership or audio.
+        words = PronunciationStore.isolated(temp.newFolder("full-words"), core360Roster())
+        expressions = PronunciationStore.isolatedExpressions(temp.newFolder("full-expressions"))
+        expressions.mergeExpressions((1..117).map { i ->
+            ExpressionPrompt("E" + i.toString().padStart(6, '0'), if (i % 2 == 0) "sentence" else "phrase",
+                if (i % 2 == 0) "On trial $i, read an example aloud." else "Practice item $i")
+        })
+        words.setMembership((1..80).toSet(), "completed")
+        words.setMembership((81..85).toSet(), "deferred")
+        val clip = syntheticClip()
+        for (id in 86..88) words.addAttempt(id, "", false, clip, false)
+        val snapshot = words.snapshot()
+        val attempts = snapshot.allAttempts()
+        val hashes = attempts.associate { (_, attempt) -> attempt.getString("attempt_id") to attempt.getString("audio_sha256") }
+        val batch = words.prepareBatches(hashes.keys).single()
+        words.markUploaded(batch)
+        val grades = org.json.JSONArray()
+        attempts.take(2).forEachIndexed { ix, (word, attempt) ->
+            grades.put(org.json.JSONObject().put("attempt_id", attempt.getString("attempt_id")).put("word_id", word.wordId())
+                .put("word", word.wordText()).put("status", if (ix == 0) "red" else "yellow")
+                .put("score", if (ix == 0) 49 else 68).put("audio_reviewed", true)
+                .put("audio_sha256", attempt.getString("audio_sha256")).put("evidence", "Synthetic QA evidence; not an actual learner assessment."))
+        }
+        assertEquals(2, words.importResult(batch, org.json.JSONObject().put("schema_version", 1)
+            .put("batch_id", batch).put("items", grades).put("candidates", org.json.JSONArray()), hashes))
+        words.addAttempt(89, "", false, clip, false)
+        ctx.getSharedPreferences("pronunciation_unified_navigation", Context.MODE_PRIVATE).edit()
+            .putString("overview_layout", "GRID").commit()
+        show(expectedVisible = 394, expectedTotal = 479)
+        tag("overview_86").assertIsDisplayed(); tag("overview_87").assertIsDisplayed()
+        tag("overview_1").assertDoesNotExist()
+        screenshot("overview-grid-479-synthetic")
     }
 }

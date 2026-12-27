@@ -689,7 +689,8 @@ private fun PronunciationPoolScreen(
 
     if (overviewContent != null) {
         val actions = buildList {
-            add(PronunciationOverviewAction("单词默认示范：" + if (autoReference) "开" else "关", !independentRound) { setAutoReference(!autoReference) })
+            add(PronunciationOverviewAction("单词默认示范", !independentRound, checked = autoReference,
+                testTag = "pronunciation_manage_word_reference") { setAutoReference(!autoReference) })
             add(PronunciationOverviewAction("上传录音 (${unsent.size})", unsent.isNotEmpty()) { uploadExcluded = emptySet(); uploadReview = true })
             add(PronunciationOverviewAction("拉取单词评分 · 本机待评 $awaiting", uploadedIds.isNotEmpty()) { syncAnalysis() })
             add(PronunciationOverviewAction("批量审核", active.isNotEmpty()) {

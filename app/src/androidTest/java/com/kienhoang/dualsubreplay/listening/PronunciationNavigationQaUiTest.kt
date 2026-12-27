@@ -47,6 +47,13 @@ class PronunciationNavigationQaUiTest {
         compose.onNodeWithTag("pronunciation_focus").assertDoesNotExist()
         compose.onNodeWithTag("pronunciation_overview_manage").performClick()
         waitTag("pronunciation_overview_management")
+        val defaultVoice = compose.onNodeWithTag("pronunciation_manage_word_reference")
+        // An inline setting must neither collapse the management sheet nor jump to practice.
+        compose.waitUntil(8_000) { compose.onAllNodesWithTag("pronunciation_manage_word_reference").fetchSemanticsNodes().isNotEmpty() }
+        defaultVoice.assertIsOff().performClick()
+        defaultVoice.assertIsOn()
+        compose.onNodeWithTag("pronunciation_overview_management").assertIsDisplayed()
+        defaultVoice.performClick().assertIsOff()
         back()
         compose.onNodeWithTag("pronunciation_overview_management").assertDoesNotExist()
         waitTag("pronunciation_overview_1")
@@ -131,6 +138,7 @@ class PronunciationNavigationQaUiTest {
         compose.onNodeWithText("到表达").performClick()
         waitTag("pronunciation_overview_E1")
         compose.onNodeWithTag("pronunciation_overview_E1").assertIsDisplayed()
+        val savedAnchor = compose.onNodeWithTag("pronunciation_overview_E1").fetchSemanticsNode().boundsInRoot.top
         val shortRow = compose.onNodeWithTag("pronunciation_overview_E1").fetchSemanticsNode().boundsInRoot.height
         val longRow = compose.onNodeWithTag("pronunciation_overview_E2").fetchSemanticsNode().boundsInRoot.height
         assertTrue("Long preview must not consume the whole overview: $longRow vs $shortRow", longRow <= shortRow * 1.8f)
@@ -145,6 +153,10 @@ class PronunciationNavigationQaUiTest {
         assertEquals("Short and long sentence must share the same anchored controls", firstBounds, longBounds)
         snapshot("replay-pronunciation-focus-long", "pronunciation_focus")
         openOverview()
+        compose.waitUntil(8_000) {
+            val returned = compose.onAllNodesWithTag("pronunciation_overview_E1").fetchSemanticsNodes().singleOrNull()
+            returned != null && kotlin.math.abs(returned.boundsInRoot.top - savedAnchor) < 3f
+        }
         // Reopening the overview is not a third page on the stack. Its close action
         // should leave the exercise, not reopen E2; that path is covered via the real home below.
         compose.onNodeWithTag("pronunciation_focus").assertDoesNotExist()

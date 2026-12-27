@@ -378,7 +378,8 @@ internal fun ExpressionPronunciationScreen(
 
     if (overviewContent != null) {
         overviewContent(listOf(
-            PronunciationOverviewAction("表达默认示范：" + if (autoReference) "开" else "关") { setAutoReference(!autoReference) },
+            PronunciationOverviewAction("表达默认示范", checked = autoReference,
+                testTag = "pronunciation_manage_expression_reference") { setAutoReference(!autoReference) },
             PronunciationOverviewAction("下载新增表达") { syncCatalog() },
             PronunciationOverviewAction("上传录音 (${pending.size})", pending.isNotEmpty()) {
                 stopPlayback(); excluded = emptySet(); uploadReview = true
