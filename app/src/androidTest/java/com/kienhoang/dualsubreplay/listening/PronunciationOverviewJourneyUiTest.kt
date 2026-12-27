@@ -32,7 +32,15 @@ class PronunciationOverviewJourneyUiTest {
     }
     private fun row(key: String) { val matcher = hasTestTag("pronunciation_overview_" + key); list.performScrollToNode(matcher); compose.onNode(matcher).assertIsDisplayed() }
     private fun top() { list.performScrollToIndex(0) }
-    private fun back() { closeSystemDialogs(); Espresso.pressBack(); compose.waitForIdle() }
+    private fun back() {
+        closeSystemDialogs()
+        // Exercise the physical Android Back event, without Espresso selecting an unfocused
+        // Activity root underneath the platform dialog. Keep every destination assertion.
+        val command = InstrumentationRegistry.getInstrumentation().uiAutomation
+            .executeShellCommand("input keyevent KEYCODE_BACK")
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+        compose.waitForIdle()
+    }
     private fun screenshot(name: String) {
         val width = ctx.resources.configuration.screenWidthDp
         val requested = InstrumentationRegistry.getArguments().getString("qaWidthDp")?.toIntOrNull()
