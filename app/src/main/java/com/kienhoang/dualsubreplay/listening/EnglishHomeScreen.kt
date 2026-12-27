@@ -189,9 +189,9 @@ internal fun EnglishHomeScreen(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text("发音消消乐", style = MaterialTheme.typography.titleMedium)
-                            Text("单词、句子与短语 · 听读和盲读", style = MaterialTheme.typography.labelMedium)
+                            Text("从总览选题，练未录或需要重读的发音", style = MaterialTheme.typography.labelMedium)
                         }
-                        Text("开始 ›", style = MaterialTheme.typography.labelLarge)
+                        Text("看总览 ›", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }

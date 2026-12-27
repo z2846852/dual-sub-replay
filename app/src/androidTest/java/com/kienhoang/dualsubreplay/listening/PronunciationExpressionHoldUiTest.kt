@@ -43,4 +43,29 @@ class PronunciationExpressionHoldUiTest {
         node.performTouchInput { advanceEventTime(2500); up() }
         compose.runOnIdle { assertTrue(stop.get()); assertEquals(0, cancels) }
     }
+
+    @Test fun interruptedHoldCallsCancelOnceAndDoesNotSetTheSaveToken() {
+        val token = AtomicBoolean()
+        var starts = 0
+        var cancels = 0
+        var recording by mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                HoldPronunciationButton(!recording, recording, "synthetic", onStart = {
+                    starts++; recording = true; token
+                }, onCancel = {
+                    assertSame(token, it); cancels++; recording = false
+                }, modifier = Modifier.fillMaxWidth().height(48.dp).testTag("hold"))
+            }
+        }
+        val button = compose.onNodeWithTag("hold")
+        button.performTouchInput { down(center); advanceEventTime(60); cancel() }
+        compose.runOnIdle {
+            assertEquals(1, starts); assertEquals(1, cancels); assertFalse(token.get())
+            assertFalse(recording)
+        }
+        // Same prompt must be immediately usable; a cancellation cannot poison the next press.
+        button.performTouchInput { down(center); advanceEventTime(500); up() }
+        compose.runOnIdle { assertEquals(2, starts); assertEquals(1, cancels); assertTrue(token.get()) }
+    }
 }

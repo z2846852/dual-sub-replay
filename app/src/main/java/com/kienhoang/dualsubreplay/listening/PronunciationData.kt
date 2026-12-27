@@ -171,19 +171,30 @@ internal fun expressionSubscores(item: JSONObject): JSONObject {
         }
     }
 }
+/** Local evidence that a score or supplement still merits checking; never a remote-availability flag. */
+internal fun JSONObject.needsPronunciationScorePull(attempt: JSONObject, expressionMode: Boolean): Boolean {
+    val result = attempt.optJSONObject("result") ?: return true
+    return result.optBoolean("provisional") || result.optBoolean("withdrawn") ||
+        result.optString("status") == "uncertain" ||
+        (!completed() && result.numericPronunciationScore() == null) ||
+        (expressionMode && expressionScoreKeys.any { !expressionSubscores(result).has(it) })
+}
+
 internal fun JSONObject.batches() = getJSONArray("batches").rows()
 internal fun JSONObject.allAttempts() = words().flatMap { word ->
     word.attempts().map { attempt -> word to attempt }
 }
 internal fun JSONObject.displayStatus(word: JSONObject) = attemptStatus(word.latest())
-internal fun JSONObject.attemptStatus(attempt: JSONObject?): String {
+internal fun JSONObject.attemptStatus(attempt: JSONObject?) = pronunciationAttemptStatus(attempt) { id ->
+    batches().any { it.optString("batch_id") == id && it.optBoolean("uploaded") }
+}
+internal fun pronunciationAttemptStatus(attempt: JSONObject?, uploaded: (String) -> Boolean): String {
     attempt ?: return "new"
     if (attempt.withheld()) return "local"
     val result = attempt.optJSONObject("result")?.optString("status").orEmpty()
     if (result.isNotBlank()) return result
     val batch = attempt.optString("batch_id")
-    return if (batch.isNotBlank() && batches().any { it.optString("batch_id") == batch && it.optBoolean("uploaded") })
-        "pending" else "recorded"
+    return if (batch.isNotBlank() && uploaded(batch)) "pending" else "recorded"
 }
 
 /** Separate from the existing vocabulary scores; all attempt IDs and word IDs are immutable. */
@@ -293,9 +304,12 @@ internal class PronunciationStore private constructor(
         }
     }
 
-    @Synchronized private fun change(block: (JSONObject) -> Unit) {
+    @Synchronized private fun change(block: (JSONObject) -> Unit) =
+        changeIf { next -> block(next); true }
+
+    @Synchronized private fun changeIf(block: (JSONObject) -> Boolean) {
         val next = JSONObject(state.toString())
-        block(next)
+        if (!block(next)) return
         save(next)
         state = next
         revision.value++
@@ -464,7 +478,7 @@ internal class PronunciationStore private constructor(
                 incoming.optString("withdrawal_reason"), trustedHashes)
         }
         var added = 0
-        change { root ->
+        changeIf { root ->
             val batch = root.batches().first { it.getString("batch_id") == batchId && it.optBoolean("uploaded") }
             val known = root.allAttempts().filter { (_, a) -> a.optString("batch_id") == batchId }
                 .associateBy { (_, a) -> a.getString("attempt_id") }
@@ -571,6 +585,7 @@ internal class PronunciationStore private constructor(
                 if (incoming.has("summary")) batch.put("summary", incoming.optString("summary").take(12000))
                 if (incoming.has("reinforcement")) batch.put("reinforcement", incoming.optString("reinforcement").take(12000))
             }
+            added > 0 // An unchanged pull must not rewrite the store or invalidate the visible queue.
         }
         return added
     }
@@ -659,7 +674,15 @@ internal class PronunciationCloud internal constructor(
     constructor(context: Context) : this(ListeningVault(context)::read, { url -> url.openConnection() as HttpURLConnection })
     private val base = "https://api.github.com/repos/z2846852/english"
     private fun token(): String = readToken() ?: error("请先配置 English GitHub PAT")
-    private class HttpFailure(val status: Int) : java.io.IOException("GitHub HTTP " + status)
+    private class HttpFailure(val status: Int) : java.io.IOException(
+        when (status) {
+            401 -> "GitHub 登录凭据无效或已过期，请检查 English 的凭据（401）"
+            403 -> "GitHub 拒绝访问，请检查 English 仓库权限或稍后重试（403）"
+            429 -> "GitHub 请求过多，稍后重试（429）"
+            in 500..599 -> "GitHub 暂时不可用，稍后重试（$status）"
+            else -> "GitHub HTTP $status"
+        },
+    )
 
     private fun request(method: String, suffix: String, token: String, body: JSONObject? = null,
                         raw: Boolean = false, maxBytes: Int = MAX_JSON_BYTES): ByteArray? {
@@ -837,7 +860,7 @@ internal class PronunciationCloud internal constructor(
                     append("已验证上传 ").append(done).append(" 条")
                     if (missing > 0) append(" · ").append(missing).append(" 条本地文件缺失或无效，未上传")
                     if (failed.isNotEmpty()) append("\n未完成，录音保留：").append(failed.take(3).joinToString("；"))
-                    if (done > 0) append("\n请让 Dot 分析，再点「同步分析」。")
+                    if (done > 0) append("\n请让 Dot 分析；完成后，点「拉取评分」。")
                 }
             }
         }
@@ -961,22 +984,20 @@ internal class PronunciationCloud internal constructor(
 
     suspend fun pull(store: PronunciationStore, requestedBatchId: String? = null): String = pronunciationExchange.withLock {
         withContext(Dispatchers.IO) {
-            val token = token()
-            verify(token)
             val state = store.snapshot()
             val uploaded = state.batches().filter { it.optBoolean("uploaded") }
-            val attempts = state.allAttempts().map { it.second }
-            val pending = state.allAttempts().filter { (word, attempt) ->
-                val result = attempt.optJSONObject("result")
-                result == null || result.optBoolean("provisional") ||
-                    (result.optString("status") == "uncertain" ||
-                        (!word.completed() && result.numericPronunciationScore() == null) ||
-                        (store.expressionMode && expressionScoreKeys.any { key -> !expressionSubscores(result).has(key) }))
-            }.mapTo(HashSet()) { (_, attempt) -> attempt.optString("batch_id") }
             val uploadedIds = uploaded.map { it.getString("batch_id") }
             if (requestedBatchId != null && requestedBatchId !in uploadedIds) {
                 return@withContext "这批录音尚未确认上传。"
             }
+            if (uploadedIds.isEmpty()) return@withContext "还没有已上传的录音。先上传录音，再拉取评分。"
+            val token = token()
+            verify(token)
+            val entries = state.allAttempts()
+            val pending = entries.asSequence().filter { (word, a) ->
+                !a.withheld() && word.needsPronunciationScorePull(a, store.expressionMode)
+            }.map { it.second.optString("batch_id") }.toHashSet()
+            val attemptsByBatch = entries.map { it.second }.groupBy { it.optString("batch_id") }
             val failed = ArrayList<String>()
             val reviewWithdrawals = if (requestedBatchId != null) emptySet() else try {
                 val index = readJson(token, store.remoteRoot + "/review-withdrawals.json")
@@ -1001,12 +1022,14 @@ internal class PronunciationCloud internal constructor(
             var imported = 0
             var withdrawn = 0
             var found = 0
+            var notPublished = 0
             for (id in batchIds) {
                 currentCoroutineContext().ensureActive()
                 try {
-                    val incoming = readJson(token, store.remoteRoot + "/results/" + id + ".json") ?: continue
+                    val incoming = readJson(token, store.remoteRoot + "/results/" + id + ".json")
+                    if (incoming == null) { notPublished++; continue }
                     val isWithdrawal = incoming.opt("review_withdrawn") == true
-                    val hashes = attempts.filter { it.optString("batch_id") == id }.mapNotNull { a ->
+                    val hashes = attemptsByBatch[id].orEmpty().mapNotNull { a ->
                         // Verify against the local WAV, not a hash echoed by an analysis file.
                         runCatching { a.getString("attempt_id") to store.readAudio(a).sha256() }.getOrNull()
                     }.toMap()
@@ -1022,9 +1045,24 @@ internal class PronunciationCloud internal constructor(
                 }
             }
             currentCoroutineContext().ensureActive()
-            val headline = if (found == 0) "暂未同步到可读分析" else "已同步 · " + imported + " 条新分析或听辨补充"
-            headline + (if (withdrawn > 0) "\n已撤回 " + withdrawn + " 条原分析；录音与编号保留。" else "") +
-                if (failed.isEmpty()) "" else "\n跳过失败批次：" + failed.take(3).joinToString("；")
+            // Count recordings with no local result separately from old evidence that may be supplemented.
+            // A successful GET/404 is not proof that somebody has (or hasn't) analysed other recordings.
+            val scopedIds = requestedBatchId?.let { setOf(it) } ?: uploadedIds.toSet()
+            val missingLocal = store.snapshot().allAttempts().count { (_, a) ->
+                !a.withheld() && a.optString("batch_id") in scopedIds && a.optJSONObject("result") == null
+            }
+            buildString {
+                when {
+                    found == 0 && notPublished == 0 -> append("拉取评分失败，本机已有结果保留。")
+                    imported > 0 -> append("本次已拉取 ").append(imported).append(" 条新分析或听辨补充。")
+                    withdrawn > 0 -> append("已收到分析撤回通知。")
+                    found > 0 -> append("已检查，没有新增评分或听辨补充。")
+                }
+                if (notPublished > 0) append("已检查的 ").append(notPublished).append(" 批录音未读到评分文件，稍后再查。")
+                if (withdrawn > 0) append("\n已撤回 ").append(withdrawn).append(" 条原分析；录音与编号保留。")
+                if (missingLocal > 0) append("\n").append(missingLocal).append(" 条已传录音本机还没有结果。")
+                if (failed.isNotEmpty()) append("\n以下项目检查失败，可重试：").append(failed.take(3).joinToString("；"))
+            }
         }
     }
 }

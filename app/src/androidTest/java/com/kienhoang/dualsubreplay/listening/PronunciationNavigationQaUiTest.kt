@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.espresso.Espresso
 import com.kienhoang.dualsubreplay.ui.saveUiEvidence
 import com.kienhoang.dualsubreplay.ui.closeSystemDialogs
 import org.junit.Assert.assertEquals
@@ -21,6 +22,54 @@ class PronunciationNavigationQaUiTest {
     @Before fun dismissKnownEmulatorSystemDialog() = closeSystemDialogs()
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun realEnglishHomeShortcutOpensOneOverviewAndBackWalksTheActualStack() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        // Use only a fresh disposable emulator. Never open a real learner's store.
+        org.junit.Assume.assumeTrue(android.os.Build.FINGERPRINT.startsWith("generic") ||
+            android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
+        ctx.getSharedPreferences("pronunciation_unified_navigation", Context.MODE_PRIVATE).edit().clear().commit()
+        ctx.getSharedPreferences("pronunciation_v1_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("reference", false).commit()
+        fun waitTag(tag: String) = compose.waitUntil(12_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+        fun back() { closeSystemDialogs(); Espresso.pressBack(); compose.waitForIdle() }
+        compose.setContent { MaterialTheme {
+            // Same component and default pronunciation callback used by DualSubApp's English homepage.
+            // No synthetic callback here can accidentally manufacture a working back stack.
+            EnglishHomeScreen(store = null, immersionDays = emptyList(), storeError = false,
+                onRetry = {}, onVocabulary = {}, onRecall = {}, onReview = {}, onDetails = {},
+                onVideo = {}, onVideoStats = {}, onSettings = {}, onTranslate = {})
+        } }
+        val home = compose.onNodeWithTag("english_root_home")
+        val entry = hasTestTag("pronunciation_pool_open")
+        home.performScrollToNode(entry)
+        compose.onNode(entry).assertIsDisplayed().performClick()
+        waitTag("pronunciation_overview")
+        compose.onNodeWithTag("pronunciation_focus").assertDoesNotExist()
+        compose.onNodeWithTag("pronunciation_overview_manage").performClick()
+        waitTag("pronunciation_overview_management")
+        back()
+        compose.onNodeWithTag("pronunciation_overview_management").assertDoesNotExist()
+        waitTag("pronunciation_overview_1")
+        compose.onNodeWithTag("pronunciation_overview_1").performClick()
+        waitTag("pronunciation_record_hold")
+        compose.onNodeWithTag("pronunciation_step_next").performClick()
+        compose.waitUntil(8_000) {
+            compose.onAllNodes(hasTestTag("pronunciation_focus_number") and hasText("2")).fetchSemanticsNodes().isNotEmpty()
+        }
+        back()
+        waitTag("pronunciation_overview")
+        compose.onNodeWithTag("pronunciation_focus").assertDoesNotExist()
+        back()
+        compose.onNodeWithTag("pronunciation_overview").assertDoesNotExist()
+        compose.onNodeWithTag("pronunciation_focus").assertDoesNotExist()
+        home.assertIsDisplayed()
+        // A new entry still starts at the overview; it must not resurrect a hidden practice dialog.
+        compose.onNode(entry).performClick()
+        waitTag("pronunciation_overview")
+        compose.onNodeWithTag("pronunciation_overview_close").performClick()
+        home.assertIsDisplayed()
+    }
+
     @Test fun focusOverviewAndCrossTypeReturnKeepStableIdsAndDoNotAwardPractice() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         // These are isolated test-device preferences, not any user's account.
@@ -29,7 +78,7 @@ class PronunciationNavigationQaUiTest {
         context.getSharedPreferences("expression_pronunciation_v1_settings", Context.MODE_PRIVATE).edit()
             .putBoolean("reference", false).commit()
         context.getSharedPreferences("pronunciation_unified_navigation", Context.MODE_PRIVATE).edit()
-            .putString("overview_layout", "LIST").putString("overview_sort", "NUMBER").commit()
+            .clear().putString("overview_layout", "LIST").putString("overview_sort", "NUMBER").commit()
         val words = PronunciationStore.isolated(temp.newFolder("words"), core360Roster())
         val expressions = PronunciationStore.isolatedExpressions(temp.newFolder("expressions"))
         val short = "I can make it."
@@ -90,15 +139,15 @@ class PronunciationNavigationQaUiTest {
         focus("E1", short, "expression_record_hold")
         val firstBounds = compose.onNodeWithTag("expression_record_hold").fetchSemanticsNode().boundsInRoot
         snapshot("replay-pronunciation-focus-expression", "pronunciation_focus")
-        compose.onNodeWithText("下一条").performClick()
+        compose.onNodeWithTag("pronunciation_step_next").performClick()
         focus("E2", long, "expression_record_hold")
         val longBounds = compose.onNodeWithTag("expression_record_hold").fetchSemanticsNode().boundsInRoot
         assertEquals("Short and long sentence must share the same anchored controls", firstBounds, longBounds)
         snapshot("replay-pronunciation-focus-long", "pronunciation_focus")
         openOverview()
-        compose.onNodeWithTag("pronunciation_overview_close").performClick()
-        focus("E2", long, "expression_record_hold")
-        openOverview()
+        // Reopening the overview is not a third page on the stack. Its close action
+        // should leave the exercise, not reopen E2; that path is covered via the real home below.
+        compose.onNodeWithTag("pronunciation_focus").assertDoesNotExist()
         compose.onNodeWithText("到开头").performClick()
         waitTag("pronunciation_overview_1")
         compose.onNodeWithTag("pronunciation_overview_1").performClick()
@@ -111,7 +160,7 @@ class PronunciationNavigationQaUiTest {
     @Test fun ordinaryEntryStartsAtOverviewAndSupportsLayoutsAndNextUnrecorded() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.getSharedPreferences("pronunciation_unified_navigation", Context.MODE_PRIVATE).edit()
-            .putBoolean("expression", false).putString("overview_layout", "LIST")
+            .putBoolean("expression", false).clear().putString("overview_layout", "LIST")
             .putString("overview_sort", "NUMBER").commit()
         context.getSharedPreferences("pronunciation_v1_settings", Context.MODE_PRIVATE).edit()
             .putBoolean("reference", false).commit()
@@ -124,9 +173,10 @@ class PronunciationNavigationQaUiTest {
         } }
         compose.waitUntil(timeoutMillis = 8_000) { compose.onAllNodesWithTag("pronunciation_overview").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("pronunciation_focus").assertDoesNotExist()
-        compose.onNodeWithTag("pronunciation_layout_TABLE").performClick()
-        compose.onNodeWithTag("pronunciation_layout_GROUP").performClick()
-        compose.onNodeWithTag("pronunciation_layout_LIST").performClick()
+        for (layout in listOf("TABLE", "GROUP", "GRID", "LIST")) {
+            compose.onNodeWithTag("pronunciation_overview_view_options").performClick()
+            compose.onNodeWithTag("pronunciation_layout_" + layout).performClick()
+        }
         compose.waitUntil(timeoutMillis = 8_000) {
             compose.onAllNodes(hasTestTag("pronunciation_overview_next_unrecorded") and isEnabled())
                 .fetchSemanticsNodes().isNotEmpty()
@@ -135,8 +185,10 @@ class PronunciationNavigationQaUiTest {
         compose.waitUntil(timeoutMillis = 8_000) { compose.onAllNodesWithTag("pronunciation_focus_number").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("pronunciation_focus_number").assertTextEquals("1")
         compose.onNodeWithText("更多").assertDoesNotExist()
-        compose.onNodeWithText("下一个未录").performClick()
-        compose.onNodeWithTag("pronunciation_focus_number").assertTextEquals("2")
+        compose.onNodeWithTag("pronunciation_step_next").performClick()
+        compose.waitUntil(8_000) {
+            compose.onAllNodes(hasTestTag("pronunciation_focus_number") and hasText("2")).fetchSemanticsNodes().isNotEmpty()
+        }
         assertEquals(before, words.snapshot().toString())
     }
 }

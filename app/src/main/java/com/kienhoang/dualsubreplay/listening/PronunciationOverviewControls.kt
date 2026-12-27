@@ -1,0 +1,177 @@
+package com.kienhoang.dualsubreplay.listening
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun OverviewCheck(label: String, checked: Boolean, tag: String, modifier: Modifier = Modifier,
+    onChange: (Boolean) -> Unit) {
+    Row(modifier.clip(RoundedCornerShape(9.dp))
+        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .testTag(tag).toggleable(checked, role = Role.Checkbox, onValueChange = onChange)
+        .heightIn(min = 48.dp).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.size(20.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/** Counts are computed after exclusions, type and search, but before the OR of status chips. */
+@Composable
+internal fun OverviewFilters(state: PronunciationOverviewState, counts: Map<PronunciationWorkQueue, Int>,
+    onChange: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OverviewCheck("排除已完成", state.options.excludeCompleted, "pronunciation_exclude_completed", Modifier.weight(1f)) {
+                state.changeOptions(state.options.copy(excludeCompleted = it)); onChange()
+            }
+            OverviewCheck("排除已放弃", state.options.excludeDeferred, "pronunciation_exclude_deferred", Modifier.weight(1f)) {
+                state.changeOptions(state.options.copy(excludeDeferred = it)); onChange()
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().testTag("pronunciation_overview_statuses")) {
+            val perLine = (maxWidth.value / (60f * LocalDensity.current.fontScale.coerceAtLeast(1f)))
+                .toInt().coerceIn(1, PronunciationWorkQueue.entries.size)
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                PronunciationWorkQueue.entries.chunked(perLine).forEach { group ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        group.forEach { queue ->
+                            val chosen = queue in state.options.queues
+                            val bg = if (chosen) c.secondaryContainer else c.surfaceContainerLow
+                            val fg = if (chosen) c.onSecondaryContainer else c.onSurfaceVariant
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(bg)
+                                .testTag("pronunciation_queue_" + queue.name)
+                                .toggleable(chosen, role = Role.Checkbox) {
+                                    val selected = state.options.queues
+                                    state.changeOptions(state.options.copy(queues = if (it) selected + queue else selected - queue))
+                                    onChange()
+                                }.heightIn(min = 48.dp).padding(vertical = 3.dp),
+                                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(queue.label, color = fg, style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                Text((if (chosen) "✓ " else "") + (counts[queue] ?: 0), color = if (chosen) fg else c.onSurface,
+                                    style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        repeat(perLine - group.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OverviewMenuButton(label: String, tag: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(modifier.clip(RoundedCornerShape(7.dp)).testTag(tag).clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 48.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        Text(label, Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+internal fun OverviewViewMenu(state: PronunciationOverviewState, modifier: Modifier = Modifier, onChange: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OverviewMenuButton("${state.layout.label} · ${state.sort.label}", "pronunciation_overview_view_options") { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Text("显示方式", Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall)
+            for (layout in PronunciationOverviewLayout.entries) {
+                DropdownMenuItem(text = { Text(layout.label) }, trailingIcon = { if (state.layout == layout) Text("✓") },
+                    modifier = Modifier.testTag("pronunciation_layout_" + layout.name).semantics { selected = state.layout == layout },
+                    onClick = { state.changeLayout(layout); open = false; onChange() })
+            }
+            HorizontalDivider()
+            Text("排序", Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall)
+            for (sort in PronunciationOverviewSort.entries) {
+                DropdownMenuItem(text = { Text(sort.label) }, trailingIcon = { if (state.sort == sort) Text("✓") },
+                    modifier = Modifier.testTag("pronunciation_sort_" + sort.name).semantics { selected = state.sort == sort },
+                    onClick = { state.changeSort(sort); open = false; onChange() })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChoiceLine(title: String, choices: List<Pair<String, String>>, selectedKey: String, tag: String,
+    onSelect: (String) -> Unit) {
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        choices.forEach { (key, label) ->
+            FilterChip(selected = selectedKey == key, onClick = { onSelect(key) },
+                modifier = Modifier.testTag(tag + key), label = { Text(label) })
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun OverviewPracticeSheet(state: PronunciationOverviewState, onResultsChanged: () -> Unit, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("练习方式", style = MaterialTheme.typography.titleLarge)
+            ChoiceLine("题型", OverviewCorpus.entries.map { it.name to it.label }, state.corpus.name,
+                "pronunciation_corpus_") { state.changeCorpus(OverviewCorpus.valueOf(it)); onResultsChanged() }
+            ChoiceLine("出题顺序", listOf("ORDER" to "按总览顺序", "SHUFFLE" to "每轮打乱"),
+                if (state.shuffle) "SHUFFLE" else "ORDER", "pronunciation_order_") { state.changeShuffle(it == "SHUFFLE") }
+            ChoiceLine("怎么读", OverviewVoice.entries.map { it.name to it.label }, state.voice.name,
+                "pronunciation_voice_") { state.changeVoice(OverviewVoice.valueOf(it)) }
+            OverviewCheck("录完自动下一题", state.advanceAfterSave, "pronunciation_advance_after_save") { state.changeAdvance(it) }
+            Text("只从总览当前显示的题目里出题。改这里不会改动录音、评分或题目状态。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = onDismiss, modifier = Modifier.align(Alignment.End).testTag("pronunciation_practice_options_done")) { Text("完成") }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun OverviewManagementSheet(expression: Boolean, onToolsMode: (Boolean) -> Unit, words: Int, expressions: Int,
+    actions: List<PronunciationOverviewAction>, busy: Boolean, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().testTag("pronunciation_overview_management").verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("管理题库与录音", style = MaterialTheme.typography.titleLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !expression, enabled = !busy, onClick = { onToolsMode(false) }, label = { Text("单词 $words") })
+                FilterChip(selected = expression, enabled = !busy, onClick = { onToolsMode(true) }, label = { Text("表达 $expressions") })
+            }
+            for (action in actions) {
+                OutlinedButton(onClick = { onDismiss(); action.run() }, enabled = !busy && action.enabled,
+                    modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)) {
+                    Text(action.label)
+                }
+            }
+            Text("上传只发送录音；取回评分只更新已有分析结果。待取评分不代表已有新结果。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("返回总览") }
+        }
+    }
+}

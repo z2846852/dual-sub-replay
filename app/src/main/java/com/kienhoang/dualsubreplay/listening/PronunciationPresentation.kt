@@ -4,8 +4,11 @@ import org.json.JSONObject
 
 /** Display only. Never use these values to score, remove, or refill a word. */
 internal fun pronunciationStage(status: String, result: JSONObject?): String {
+    // Legacy rows can still carry a categorical grade alongside a later withdrawal. The
+    // evidence flag wins over that stale colour, irrespective of how the record was imported.
+    if (status != "local" && result != null && (result.optBoolean("withdrawn") || result.optBoolean("provisional"))) return "review"
     if (status != "uncertain") return status
-    if (result == null || result.optBoolean("withdrawn") || result.optBoolean("provisional")) return "review"
+    if (result == null) return "review"
     val heard = parsePronunciationHeard(result.optJSONObject("heard"))
     return when (heard?.mode) {
         "ipa_estimate" -> "heard"

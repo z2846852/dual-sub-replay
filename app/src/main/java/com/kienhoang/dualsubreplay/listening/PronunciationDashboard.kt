@@ -36,12 +36,12 @@ internal fun PronunciationDashboard(
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("今日独立练习", style = MaterialTheme.typography.titleMedium)
                 Text("优先练 3 天前的错词和跟读词，再用新词补足。近期听过示范的词暂缓。", style = MaterialTheme.typography.bodySmall)
-                if (plan.isEmpty()) Text("暂无合适的词，可查看下方复测或同步分析。")
+                if (plan.isEmpty()) Text("暂时没有适合独立复测的词。回总览可以继续练未录的词。")
                 else Button(onClick = { train(plan) }, enabled = enabled) { Text("开始 " + plan.size + " 词 · 约 5 分钟") }
             }
         }
         Text("发音偏差图谱", style = MaterialTheme.typography.titleMedium)
-        if (point == null) Text("练习池暂无经原音核实的偏差。录音上传并同步分析后在这里查看。")
+        if (point == null) Text("还没有根据录音确认的发音偏差。在总览上传录音；评分出来后，点「拉取评分」即可在这里查看。")
         else {
             Text("标准音 → 听感 · 按词去重，点选查看关联词", style = MaterialTheme.typography.bodySmall)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

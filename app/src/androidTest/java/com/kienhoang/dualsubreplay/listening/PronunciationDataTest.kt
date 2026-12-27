@@ -251,6 +251,7 @@ class PronunciationDataTest {
         val calls = ArrayList<Pair<String, String>>()
         var timeoutAfterChunkPut = false
         var isPrivate = true
+        val errors = HashMap<String, Int>()
 
         private fun ghSha(bytes: ByteArray): String {
             val prefix = ("blob " + bytes.size + "\u0000").toByteArray()
@@ -273,6 +274,7 @@ class PronunciationDataTest {
                 val suffix = url.path.removePrefix(prefix)
                 check(url.path.startsWith(prefix))
                 calls.add(requestMethod to suffix)
+                errors[suffix]?.let { return it }
                 if (suffix.isBlank()) {
                     response = JSONObject().put("full_name", "z2846852/english").put("private", isPrivate).toString().toByteArray()
                     return 200
@@ -297,6 +299,47 @@ class PronunciationDataTest {
                 return 201
             }
         }
+    }
+
+    @Test fun pullingWithoutAnyUploadedAudioStaysLocal() = kotlinx.coroutines.runBlocking {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        val cloud = PronunciationCloud({ error("must not ask for a credential") }, { error("must not connect") })
+        assertTrue(cloud.pull(store).contains("先上传录音"))
+        assertTrue(cloud.pull(store, "absent").contains("尚未确认上传"))
+    }
+
+    @Test fun pullDistinguishesMissingFailedPartialAndUnchangedWithoutInventingScores() = kotlinx.coroutines.runBlocking {
+        val store = PronunciationStore.isolated(tmp.newFolder(), core)
+        store.addAttempt(1, "", false, syntheticWav(), false)
+        store.addAttempt(2, "", false, syntheticWav(), false)
+        val batch = uploadSynthetic(store)
+        val git = FakeGitHub()
+        val cloud = PronunciationCloud({ "test-token" }, git::open)
+        val path = "/contents/data/pronunciation/results/$batch.json"
+        val revision = store.changes.value
+        git.errors[path] = 503
+        val failed = cloud.pull(store)
+        assertTrue(failed, failed.contains("失败") && !failed.contains("未读到评分文件"))
+        assertEquals(revision, store.changes.value)
+        git.errors[path] = 403
+        val forbidden = cloud.pull(store)
+        assertTrue(forbidden, forbidden.contains("仓库权限") && !forbidden.contains("未读到评分文件"))
+        assertEquals(revision, store.changes.value)
+        git.errors.clear()
+        val missing = cloud.pull(store)
+        assertTrue(missing, missing.contains("未读到评分文件") && missing.contains("2 条已传录音"))
+        assertEquals(revision, store.changes.value)
+        val (one, attempt) = store.snapshot().allAttempts().first()
+        git.written[path] = result(batch, item(one, attempt, "green").put("score", 87)).toString().toByteArray()
+        val partial = cloud.pull(store)
+        assertTrue(partial, partial.contains("1 条新分析") && partial.contains("1 条已传录音"))
+        val reviewed = store.changes.value
+        val again = cloud.pull(store)
+        assertTrue(again, again.contains("没有新增") && again.contains("1 条已传录音"))
+        assertEquals(reviewed, store.changes.value)
+        assertEquals(listOf(87, null), store.snapshot().words().take(2).map { it.wordScore() })
+        assertTrue(git.calls.all { (method, _) -> method == "GET" })
     }
 
     @Test fun syntheticRoundTripAndVerifiedRetryUseRealTransportCode() = kotlinx.coroutines.runBlocking {
@@ -330,11 +373,11 @@ class PronunciationDataTest {
         assertTrue(cloud.pull(store).contains("1 条新分析"))
         assertTrue(store.snapshot().completedWords().isEmpty())
         store.setMembership(setOf(1), "completed")
-        assertTrue(cloud.pull(store).contains("0 条新分析"))
+        assertTrue(cloud.pull(store).contains("没有新增评分"))
         assertEquals("green", store.snapshot().completedWords().single().outcome())
         assertEquals(361, store.snapshot().activeWords().size)
         assertEquals(362, store.snapshot().words().size)
-        assertTrue(cloud.pull(store).contains("0 条新分析"))
+        assertTrue(cloud.pull(store).contains("没有新增评分"))
         assertEquals(2, git.calls.count { (method, _) -> method == "PUT" })
     }
 
@@ -386,7 +429,7 @@ class PronunciationDataTest {
         val resultPath = "/contents/data/expression-pronunciation/results/" + batch + ".json"
         git.written[resultPath] = result(batch, grade).toString().toByteArray()
         assertTrue(cloud.pull(store).contains("1 条新分析"))
-        assertTrue(cloud.pull(store).contains("0 条新分析"))
+        assertTrue(cloud.pull(store).contains("没有新增评分"))
         val restored = PronunciationStore.isolatedExpressions(dir)
         val history = restored.snapshot().words().first().attempts()
         assertEquals(2, history.size)
@@ -444,7 +487,7 @@ class PronunciationDataTest {
             val path = "/contents/data/pronunciation/results/$batch.json"
             git.written["/contents/content/vocabulary/ngsl-derived-top3000-v1.json"] =
                 """{"words":[{"rank":1,"word":"water"}]}""".toByteArray()
-            assertTrue(cloud.pull(store, requested).contains("暂未同步"))
+            assertTrue(cloud.pull(store, requested).contains("未读到评分文件"))
             assertEquals(before.toString(), store.snapshot().toString())
             git.written[path] = result(batch, item(word, attempt, "green").put("score", 93),
                 candidates = if (targeted) listOf("drive") else emptyList()).toString().toByteArray()
@@ -459,7 +502,7 @@ class PronunciationDataTest {
             assertEquals(360, after.activeWords().size)
             assertEquals("my draft", after.completedWords().single().attempts().single().getString("transcript"))
             assertArrayEquals(syntheticWav(), store.readAudio(attempt))
-            assertTrue(cloud.pull(store, requested).contains("0 条新分析"))
+            assertTrue(cloud.pull(store, requested).contains("没有新增评分"))
             assertEquals(after.toString(), PronunciationStore.isolated(dir, roster).snapshot().toString())
             assertFalse(git.calls.any { (method, url) -> method != "GET" || url.contains("vocabulary/") })
         }
@@ -628,12 +671,12 @@ class PronunciationDataTest {
         val resultPath = "/contents/data/pronunciation/results/" + batch + ".json"
         git.written[resultPath] = result(batch, good).put("summary", "unwanted overwrite").toString().toByteArray()
         assertTrue(cloud.pull(store).contains("1 条新分析"))
-        assertTrue(cloud.pull(store, requestedBatchId = batch).contains("0 条新分析或听辨补充"))
+        assertTrue(cloud.pull(store, requestedBatchId = batch).contains("没有新增评分"))
         val after = store.snapshot().words().first().latest()!!.getJSONObject("result")
         assertEquals("dɹaɪvʌ", parsePronunciationHeard(after.optJSONObject("heard"))?.ipa)
         val preserved = JSONObject(after.toString()).apply { remove("heard") }
         assertEquals(oldAnalysis.toString(), preserved.toString())
         assertEquals("old summary", store.snapshot().batches().first().getString("summary"))
-        assertTrue(cloud.pull(store, requestedBatchId = batch).contains("0 条新分析"))
+        assertTrue(cloud.pull(store, requestedBatchId = batch).contains("没有新增评分"))
     }
 }
