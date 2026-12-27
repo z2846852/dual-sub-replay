@@ -1,0 +1,27 @@
+name: Candidate Replay integration
+on:
+  push:
+    branches: ['quality/20261227-immersion-ci-r2']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/quality/20261227-immersion-ci-r2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compile current app and run timing plus pronunciation navigation regressions
+        run: bash ./gradlew testDebugUnitTest --tests '*ImmersionStatsTest' --tests '*PlaybackImmersionSessionTest' --tests '*PronunciationNavigationTest' --stacktrace
