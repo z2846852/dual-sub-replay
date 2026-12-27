@@ -5,7 +5,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.test.espresso.Espresso
 import com.kienhoang.dualsubreplay.ui.saveUiEvidence
 import com.kienhoang.dualsubreplay.ui.closeSystemDialogs
 import org.junit.Assert.assertEquals
@@ -31,7 +30,13 @@ class PronunciationNavigationQaUiTest {
         ctx.getSharedPreferences("pronunciation_v1_settings", Context.MODE_PRIVATE).edit()
             .putBoolean("reference", false).commit()
         fun waitTag(tag: String) = compose.waitUntil(12_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
-        fun back() { closeSystemDialogs(); Espresso.pressBack(); compose.waitForIdle() }
+        fun back() {
+            closeSystemDialogs()
+            val command = InstrumentationRegistry.getInstrumentation().uiAutomation
+                .executeShellCommand("input keyevent KEYCODE_BACK")
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+            compose.waitForIdle()
+        }
         compose.setContent { MaterialTheme {
             // Same component and default pronunciation callback used by DualSubApp's English homepage.
             // No synthetic callback here can accidentally manufacture a working back stack.
