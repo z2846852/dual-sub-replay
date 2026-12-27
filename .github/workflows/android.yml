@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/android.yml'
+      - 'app/src/main/java/**/AppViewModel.kt'
+      - 'app/src/main/java/**/PlaybackImmersionSession.kt'
+      - 'app/src/main/java/**/ImmersionStats.kt'
+      - 'app/src/test/java/**/PlaybackImmersionSessionTest.kt'
       - 'app/src/main/java/**/Core360Lesson.kt'
       - 'app/src/main/java/**/WordListeningMeaningDrill.kt'
       - 'app/src/main/java/**/DictionaryStudyPage.kt'

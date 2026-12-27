@@ -38,9 +38,8 @@ import com.kienhoang.dualsubreplay.data.CaptionLanguage
 import com.kienhoang.dualsubreplay.data.CaptionProvider
 import com.kienhoang.dualsubreplay.data.CaptionTrackResult
 import com.kienhoang.dualsubreplay.data.CaptionUnavailableException
-import com.kienhoang.dualsubreplay.data.ImmersionAccumulator
 import com.kienhoang.dualsubreplay.data.ImmersionRepository
-import com.kienhoang.dualsubreplay.data.ImmersionTimeTracker
+import com.kienhoang.dualsubreplay.data.PlaybackImmersionSession
 import com.kienhoang.dualsubreplay.data.JapaneseDictionaryStore
 import com.kienhoang.dualsubreplay.data.JapaneseMorphology
 import com.kienhoang.dualsubreplay.data.LanguageAwareTokenizer
@@ -268,8 +267,7 @@ class AppViewModel internal constructor(
                 ),
         )
 
-    private val immersionTracker = ImmersionTimeTracker()
-    private val immersionAccumulator = ImmersionAccumulator()
+    private val immersionSession = PlaybackImmersionSession(SystemClock::elapsedRealtime, LocalDate::now, immersion::record)
     private var loadingJob: Job? = null
     private var translationWarmupJob: Job? = null
     private var loadGeneration = 0L
@@ -448,7 +446,7 @@ class AppViewModel internal constructor(
     }
 
     override fun onCleared() {
-        flushImmersion()
+        immersionSession.interrupt()
         loadingJob?.cancel()
         aiSubtitles.stop()
         preferences.unregisterOnSharedPreferenceChangeListener(visibilityListener)
@@ -460,7 +458,7 @@ class AppViewModel internal constructor(
         paused: Boolean,
     ) {
         if (_state.value.activeVideoId != videoId) return
-        if (paused && !_state.value.playbackPaused) flushImmersion()
+        if (paused && !_state.value.playbackPaused) immersionSession.interrupt()
         _state.update { it.copy(playbackPaused = paused) }
         updatePlaybackRequest()
     }
@@ -477,30 +475,8 @@ class AppViewModel internal constructor(
 
     internal fun setAppVisible(visible: Boolean) {
         appVisible = visible
-        if (!visible) {
-            immersionTracker.reset()
-            flushImmersion()
-        }
+        if (!visible) immersionSession.interrupt()
         updatePlaybackRequest()
-    }
-
-    /** Credits watched time to the language being learned; see [ImmersionTimeTracker]. */
-    private fun trackImmersion(
-        current: DualSubUiState,
-        videoId: String,
-        timeMs: Long,
-        seek: Boolean,
-    ) {
-        val now = SystemClock.elapsedRealtime()
-        val language = immersionLanguage(current.resolvedSourceLanguage, current.sourcePreference)
-        val playing = appVisible && !current.playbackPaused && !seek && language != null
-        val credited = immersionTracker.onTick(now, timeMs, playing)
-        if (language != null && credited > 0) immersionAccumulator.add(LocalDate.now(), language, videoId, credited)
-        if (immersionAccumulator.shouldFlush(now)) flushImmersion()
-    }
-
-    private fun flushImmersion() {
-        immersion.record(immersionAccumulator.drain(SystemClock.elapsedRealtime()))
     }
 
     private fun updatePlaybackRequest(seek: Boolean = false) {
@@ -624,7 +600,12 @@ class AppViewModel internal constructor(
             captionHighlightResolver.reset()
             liveCaptionProgress = null
         }
-        trackImmersion(current, videoId, timeMs, seek)
+        immersionSession.tick(
+            videoId = videoId,
+            language = immersionLanguage(current.resolvedSourceLanguage, current.sourcePreference),
+            mediaMs = timeMs,
+            playing = appVisible && !current.playbackPaused && !seek,
+        )
         latestPlaybackSecondMs = timeMs
         playbackKnown = true
         updatePlaybackRequest(seek)
@@ -1784,8 +1765,7 @@ class AppViewModel internal constructor(
 
     private fun clearActiveVideo() {
         if (_state.value.activeVideoId == null) return
-        immersionTracker.reset()
-        flushImmersion()
+        immersionSession.interrupt()
         loadGeneration += 1
         loadingJob?.cancel()
         liveTranslationJob?.cancel()
