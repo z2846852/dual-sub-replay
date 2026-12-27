@@ -39,4 +39,23 @@ class PronunciationNavigationTest {
         assertEquals(PronunciationGridMove(0, 1, true), findPronunciationGridMove(ids, 7, wrap = true) { it in unrecorded })
         assertNull(findPronunciationGridMove(ids, 7, wrap = true) { it in setOf(4, 7) })
     }
+    @Test fun unifiedOverviewSortAndShortcutsPreserveSeparateNamespaces() {
+        val word = PronunciationPromptKey(false, 1)
+        val expression = PronunciationPromptKey(true, 1)
+        val next = PronunciationPromptKey(false, 2)
+        val rows = listOf(
+            PronunciationOverviewRow(expression, "I can make it.", "new", null),
+            PronunciationOverviewRow(next, "work", "recorded", null, hasRecording = true),
+            PronunciationOverviewRow(word, "driver", "new", null),
+            PronunciationOverviewRow(PronunciationPromptKey(false, 3), "archived", "new", null, "已完成"),
+        )
+        val ordered = filterAndSortOverview(rows, "", PronunciationOverviewFilter.ALL, PronunciationOverviewSort.NUMBER)
+        assertEquals(listOf("1", "2", "3", "E1"), ordered.map { it.key.label })
+        assertEquals(expression, nextOverviewUnrecorded(ordered, word))
+        assertEquals(word, nextOverviewUnrecorded(ordered, expression))
+        assertEquals(listOf(word, expression), filterAndSortOverview(rows, "", PronunciationOverviewFilter.NEW,
+            PronunciationOverviewSort.NUMBER).map { it.key })
+        assertEquals(listOf(expression), filterAndSortOverview(rows, "e000001", PronunciationOverviewFilter.ALL,
+            PronunciationOverviewSort.NUMBER).map { it.key })
+    }
 }

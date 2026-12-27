@@ -28,6 +28,8 @@ class PronunciationNavigationQaUiTest {
             .putBoolean("reference", false).commit()
         context.getSharedPreferences("expression_pronunciation_v1_settings", Context.MODE_PRIVATE).edit()
             .putBoolean("reference", false).commit()
+        context.getSharedPreferences("pronunciation_unified_navigation", Context.MODE_PRIVATE).edit()
+            .putString("overview_layout", "LIST").putString("overview_sort", "NUMBER").commit()
         val words = PronunciationStore.isolated(temp.newFolder("words"), core360Roster())
         val expressions = PronunciationStore.isolatedExpressions(temp.newFolder("expressions"))
         val short = "I can make it."
@@ -105,5 +107,36 @@ class PronunciationNavigationQaUiTest {
         // Navigation and inspecting a prompt are not practice or completion.
         assertEquals(originalWords, words.snapshot().toString())
         assertEquals(originalExpressions, expressions.snapshot().toString())
+    }
+    @Test fun ordinaryEntryStartsAtOverviewAndSupportsLayoutsAndNextUnrecorded() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.getSharedPreferences("pronunciation_unified_navigation", Context.MODE_PRIVATE).edit()
+            .putBoolean("expression", false).putString("overview_layout", "LIST")
+            .putString("overview_sort", "NUMBER").commit()
+        context.getSharedPreferences("pronunciation_v1_settings", Context.MODE_PRIVATE).edit()
+            .putBoolean("reference", false).commit()
+        val words = PronunciationStore.isolated(temp.newFolder("overview-words"), core360Roster())
+        val expressions = PronunciationStore.isolatedExpressions(temp.newFolder("overview-expressions"))
+        expressions.mergeExpressions(listOf(ExpressionPrompt("E000001", "sentence", "I can make it.")))
+        val before = words.snapshot().toString()
+        compose.setContent { MaterialTheme {
+            PronunciationPoolDialog(wordStoreOverride = words, expressionStoreOverride = expressions, onClose = {})
+        } }
+        compose.waitUntil(timeoutMillis = 8_000) { compose.onAllNodesWithTag("pronunciation_overview").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("pronunciation_focus").assertDoesNotExist()
+        compose.onNodeWithTag("pronunciation_layout_TABLE").performClick()
+        compose.onNodeWithTag("pronunciation_layout_GROUP").performClick()
+        compose.onNodeWithTag("pronunciation_layout_LIST").performClick()
+        compose.waitUntil(timeoutMillis = 8_000) {
+            compose.onAllNodes(hasTestTag("pronunciation_overview_next_unrecorded") and isEnabled())
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("pronunciation_overview_next_unrecorded").performClick()
+        compose.waitUntil(timeoutMillis = 8_000) { compose.onAllNodesWithTag("pronunciation_focus_number").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("pronunciation_focus_number").assertTextEquals("1")
+        compose.onNodeWithText("更多").assertDoesNotExist()
+        compose.onNodeWithText("下一个未录").performClick()
+        compose.onNodeWithTag("pronunciation_focus_number").assertTextEquals("2")
+        assertEquals(before, words.snapshot().toString())
     }
 }

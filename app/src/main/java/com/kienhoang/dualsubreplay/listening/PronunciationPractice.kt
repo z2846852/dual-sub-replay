@@ -173,8 +173,14 @@ internal fun Modifier.practiceCardScroll(): Modifier {
 }
 
 @Composable
-internal fun PronunciationFeedback(text: String, compact: Boolean = false) {
+internal fun PronunciationFeedback(text: String, compact: Boolean = false, expandable: Boolean = true) {
     if (text.isBlank()) return
+    if (!expandable) {
+        Text(text, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface)
+        return
+    }
     var expanded by remember(text) { mutableStateOf(false) }
     var canExpand by remember(text) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clickable(enabled = expanded || canExpand, role = Role.Button,
