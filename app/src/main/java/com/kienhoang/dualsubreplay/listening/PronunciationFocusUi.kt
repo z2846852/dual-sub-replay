@@ -49,11 +49,7 @@ internal fun PracticeMeaning(prompt: String, lexicon: Lazy<DictionarySnapshot>, 
     }
     val immediate = remember(prompt, supplied) {
         exactPracticeMeaning(prompt, supplied,
-            starter = { word ->
-                coreStarterLines.firstOrNull { it.word == word }?.let {
-                    listOfNotNull(it.meaning, core360StarterChinese[word]).joinToString("\n")
-                }
-            }, dictionary = { emptyList() })
+            starter = ::corePracticeMeaning, dictionary = { emptyList() })
     }
     val meaning by produceState<String?>(immediate, prompt, lexicon, immediate) {
         if (immediate != null) {

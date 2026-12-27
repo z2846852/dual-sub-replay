@@ -22,4 +22,9 @@ class PronunciationFocusMeaningTest {
         }))
         assertEquals(listOf("i learn."), queried)
     }
+    @Test fun actualCore360DefinitionAndChineseAnswerAppearTogether() {
+        assertEquals("To take something or someone with you to a place.\n把某物或某人带到某个地方。",
+            exactPracticeMeaning(" Bring ", null, ::corePracticeMeaning, { error("should not open dictionary") }))
+        assertNull(corePracticeMeaning("We can bring it home."))
+    }
 }
