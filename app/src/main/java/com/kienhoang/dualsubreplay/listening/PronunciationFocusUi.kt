@@ -47,18 +47,24 @@ internal fun PracticeMeaning(prompt: String, lexicon: Lazy<DictionarySnapshot>, 
             modifier = Modifier.testTag("pronunciation_show_meaning")) { Text("查看意思") }
         return
     }
-    val meaning by produceState<String?>(supplied, prompt, lexicon, supplied) {
+    val immediate = remember(prompt, supplied) {
+        exactPracticeMeaning(prompt, supplied,
+            starter = { word ->
+                coreStarterLines.firstOrNull { it.word == word }?.let {
+                    listOfNotNull(it.meaning, core360StarterChinese[word]).joinToString("\n")
+                }
+            }, dictionary = { emptyList() })
+    }
+    val meaning by produceState<String?>(immediate, prompt, lexicon, immediate) {
+        if (immediate != null) {
+            value = immediate
+            return@produceState
+        }
         value = try {
             withContext(Dispatchers.IO) {
-                exactPracticeMeaning(prompt, supplied,
-                    starter = { word ->
-                        coreStarterLines.firstOrNull { it.word == word }?.let {
-                            listOfNotNull(it.meaning, core360StarterChinese[word]).joinToString("\n")
-                        }
-                    },
+                exactPracticeMeaning(prompt, supplied, starter = { null },
                     dictionary = { key -> lexicon.value.lookup(key).flatMap { entry -> entry.senses.map { it.definition } } })
-            }
-                ?: "当前离线词典未收录这条释义。"
+            } ?: "当前离线词典未收录这条释义。"
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { "本机词典暂时无法读取。" }
     }
