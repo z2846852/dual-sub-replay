@@ -1,0 +1,47 @@
+name: Candidate Replay quality
+on:
+  push:
+    branches: ['quality/20261227-immersion-ci']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/quality/20261227-immersion-ci'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests, Android lint, debug APK
+        run: bash ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
+      - name: Show failing tests
+        if: failure()
+        run: python3 tools/report_failed_tests.py app/build/test-results/ --title "Failed unit tests"
+      - name: Show all lint errors (not just the first)
+        if: failure()
+        run: |
+          if [[ -d app/build ]]; then
+            report="$(find app/build -type f -name 'lint-results-debug.txt' -print -quit)"
+            if [[ -n "$report" ]]; then grep -E '^.*: [[:digit:]]*: Error:|^.*:[[:digit:]]+: Error:' "$report" || true; fi
+          fi
+      - name: Keep Android lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-android-lint-report
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/intermediates/lint_intermediate_text_report/
+          retention-days: 7
+          if-no-files-found: warn
