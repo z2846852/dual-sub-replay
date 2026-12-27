@@ -16,3 +16,9 @@ internal fun exactPracticeMeaning(
     return dictionary(key).map(String::trim).filter(String::isNotEmpty).distinct()
         .takeIf { it.isNotEmpty() }?.joinToString("\n")
 }
+
+/** Core360's translated answers are indexed by exact English definition, not by word. */
+internal fun corePracticeMeaning(word: String): String? =
+    coreStarterLines.firstOrNull { it.word == word }?.let { line ->
+        listOfNotNull(line.meaning, core360StarterChinese[line.meaning]).joinToString("\n")
+    }
