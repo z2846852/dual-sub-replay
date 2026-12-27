@@ -1,0 +1,146 @@
+name: Pronunciation candidate (no release)
+
+on:
+  push:
+    branches: [qa/pronunciation-journey-20261227]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/qa/pronunciation-journey-20261227'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests, Android lint, debug APK
+        run: bash ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
+      - name: Show failing tests
+        if: failure()
+        run: python3 tools/report_failed_tests.py app/build/test-results/ --title "Failed unit tests"
+      - name: Show all lint errors (not just the first)
+        if: failure()
+        run: |
+          if [[ -d app/build ]]; then
+            report="$(find app/build -type f -name 'lint-results-debug.txt' -print -quit)"
+            if [[ -n "$report" ]]; then grep -E '^.*: [[:digit:]]*: Error:|^.*:[[:digit:]]+: Error:' "$report" || true; fi
+          fi
+      - name: Keep Android lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-android-lint-report
+          path: |
+            app/build/reports/lint-results-debug.*
+            app/build/intermediates/lint_intermediate_text_report/
+          retention-days: 7
+          if-no-files-found: warn
+
+  emulator:
+    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/qa/pronunciation-journey-20261227'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "emulator" "system-images;android-36;default;x86_64"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Offline emulator UI tests
+        run: >-
+          bash ./gradlew pixel2Api36DebugAndroidTest
+          -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          -Pandroid.testInstrumentationRunnerArguments.package=com.kienhoang.dualsubreplay.listening
+          --no-parallel --max-workers=2 --stacktrace
+      - name: Keep emulator verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-emulator-verification
+          path: |
+            app/build/reports/androidTests/
+            app/build/outputs/androidTest-results/
+            app/build/outputs/managed_device_android_test_additional_output/
+          retention-days: 7
+          if-no-files-found: warn
+
+  viewport:
+    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/qa/pronunciation-journey-20261227'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "emulator" "system-images;android-36;default;x86_64"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build matching debug and Android test APKs
+        run: bash ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+      - name: Run actual 320dp and 412dp journey matrix on disposable emulator
+        run: |
+          set -Eeuo pipefail
+          echo no | avdmanager create avd --force -n replay_journey_qa -k "system-images;android-36;default;x86_64" --device "pixel_2"
+          emulator -avd replay_journey_qa -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -port 5554 > "$RUNNER_TEMP/replay-emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          adb -s emulator-5554 wait-for-device
+          timeout 240 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
+          adb -s emulator-5554 shell input keyevent 82
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do adb -s emulator-5554 shell settings put global "$scale" 0; done
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          app=$("$aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          adb -s emulator-5554 install -g "$apk"
+          adb -s emulator-5554 install -g "$test_apk"
+          runner=$(adb -s emulator-5554 shell pm list instrumentation | tr -d '\r' | awk -v target="(target=$app)" '$2==target {sub(/^instrumentation:/,"",$1);print $1}')
+          test -n "$runner"
+          REPLAY_DISPOSABLE_EMULATOR=1 bash tools/english/run_pronunciation_ui_matrix.sh emulator-5554 "$app" "$runner" qa-viewport
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pronunciation-viewport-evidence
+          path: |
+            qa-viewport/
+            ${{ runner.temp }}/replay-emulator.log
+          if-no-files-found: warn
+          retention-days: 7
