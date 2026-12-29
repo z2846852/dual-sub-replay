@@ -635,6 +635,25 @@ internal class PronunciationStore private constructor(
         return changed.size
     }
 
+    // Only explicit day-level approvals, never inferred from feedback or score files.
+    @Synchronized fun mergeJournalWords(approved: List<String>): Int {
+        require(!expressionMode && approved.all(::isPronunciationCandidate))
+        val known = state.words().mapTo(HashSet()) { it.wordText().lowercase(Locale.ROOT) }
+        val additions = approved.filter { known.add(it.lowercase(Locale.ROOT)) }
+        if (additions.isEmpty()) return 0
+        change { root ->
+            val pending = root.getJSONArray("candidates").strings().filterNot { it.lowercase(Locale.ROOT) in known }
+            root.put("candidates", JSONArray(pending))
+            val words = root.getJSONArray("words")
+            additions.forEach { word ->
+                val id = root.getInt("next_word_id")
+                root.put("next_word_id", id + 1)
+                words.put(JSONObject().put("word_id", id).put("word", word).put("attempts", JSONArray()))
+            }
+        }
+        return additions.size
+    }
+
     @Synchronized fun refillFromRankedRoster(fallbackWords: List<String>): Int {
         require(!expressionMode) { "表达题库由 English 分配，不能本机补编号" }
         val before = state.activeWords().size

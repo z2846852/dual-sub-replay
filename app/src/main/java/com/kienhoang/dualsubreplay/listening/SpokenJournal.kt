@@ -30,8 +30,8 @@ import org.json.JSONObject
 import java.time.*
 import java.util.UUID
 
-private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
-private fun JSONArray.strings() = List(length()) { getString(it) }
+
+
 private val tones = linkedMapOf("r" to Color(0xFFE34C57), "y" to Color(0xFFE9AD18),
     "b" to Color(0xFF3785EB), "g" to Color(0xFF23AC79))
 
@@ -41,7 +41,7 @@ private fun parseJournal(raw: String, day: String): JSONObject = JSONObject(raw)
     doc.getString("retelling")
     doc.getJSONArray("words").strings()
     doc.getJSONArray("phrases").strings()
-    val rows = doc.getJSONArray("sentences").objects()
+    val rows = doc.getJSONArray("sentences").rows()
     check(rows.isNotEmpty() && rows.map { it.getString("id") }.distinct().size == rows.size)
     rows.forEach { row ->
         val en = row.getString("en")
@@ -121,8 +121,9 @@ private fun JournalPage(c: Context, git: ListeningGitHub?, revision: Long, pendi
     var msg by remember { mutableStateOf("") }
     var index by remember { mutableStateOf(p.getString("index", "[]")!!) }
     var data by remember(day) { mutableStateOf(p.getString("entry:$day", null)) }
+    var imported by remember { mutableIntStateOf(0) }
     var restored by remember { mutableIntStateOf(0) }
-    val dates = remember(index) { JSONArray(index).objects().sortedByDescending { it.getString("date") } }
+    val dates = remember(index) { JSONArray(index).rows().sortedByDescending { it.getString("date") } }
     val doc = remember(data, day) { data?.let { parseJournal(it, day) } }
     val notes = remember(day, revision, restored) {
         p.all.filterKeys { it.startsWith("note:") }.values.mapNotNull { runCatching { JSONObject(it.toString()) }.getOrNull() }
@@ -137,12 +138,16 @@ private fun JournalPage(c: Context, git: ListeningGitHub?, revision: Long, pendi
         val date = day
         try {
             if (date.isEmpty()) {
-                index = withContext(Dispatchers.IO) {
+                val sync = withContext(Dispatchers.IO) {
                     val raw = git.journalRead("index.json")
-                    JSONArray(raw).objects().forEach { LocalDate.parse(it.getString("date")); it.getString("title") }
+                    JSONArray(raw).rows().forEach { LocalDate.parse(it.getString("date")); it.getString("title") }
+                    val approved = JSONArray(raw).rows().flatMap { it.optJSONArray("approvedWords")?.strings().orEmpty() }
+                    val count = if (approved.isEmpty()) 0 else PronunciationStore.open(c).mergeJournalWords(approved)
                     p.edit().putString("index", raw).apply()
-                    raw
+                    raw to count
                 }
+                index = sync.first
+                imported = sync.second
             } else {
                 data = withContext(Dispatchers.IO) {
                     val raw = git.journalRead("$date/entry.json")
@@ -177,6 +182,7 @@ private fun JournalPage(c: Context, git: ListeningGitHub?, revision: Long, pendi
             Text(day.ifEmpty { "口述日记" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = { refresh++ }) { Text(if (pending > 0) "重试 · $pending 待传" else "刷新") }
         }
+        if (day.isEmpty() && imported > 0) Text("已合入发音消消乐 · $imported 个新词")
         if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.labelSmall)
         if (day.isEmpty()) {
             val ym = YearMonth.parse(month.ifEmpty { dates.firstOrNull()?.getString("date")?.take(7) ?: YearMonth.now().toString() })
@@ -231,7 +237,7 @@ private fun JournalPage(c: Context, git: ListeningGitHub?, revision: Long, pendi
 @Composable
 private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>, c: Context, git: ListeningGitHub?) {
     val day = doc.getString("date")
-    val rows = remember(doc) { doc.getJSONArray("sentences").objects() }
+    val rows = remember(doc) { doc.getJSONArray("sentences").rows() }
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var target by rememberSaveable { mutableIntStateOf(-1) }
@@ -317,7 +323,7 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
                 Text(sentence.getString("en"))
                 Text(sentence.getString("zh"))
                 HorizontalDivider()
-                sentence.getJSONArray("ai").strings().forEach { Text("AI  ·  $it", color = MaterialTheme.colorScheme.error) }
+                sentence.getJSONArray("ai").strings().forEach { Text("AI  ·  $it", color = tones.getValue("r")) }
                 notes[active].orEmpty().forEach { Text("我  ·  " + it.getString("raw")) }
                 if (sentence.getJSONArray("ai").length() == 0 && notes[active].isNullOrEmpty()) Text("暂无批注")
             }
