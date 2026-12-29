@@ -264,7 +264,6 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
                                 Box(Modifier.width(30.dp).height(3.dp).background(tones.values.elementAt(i))) }
                         }
                     }
-                        style = MaterialTheme.typography.bodySmall)
                 }
             }
             itemsIndexed(rows, key = { _, sentence -> "$side-" + sentence.getString("id") }) { i, sentence ->
