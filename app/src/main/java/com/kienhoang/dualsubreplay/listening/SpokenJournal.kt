@@ -11,12 +11,16 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import android.annotation.SuppressLint
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.viewinterop.AndroidView
+import com.z2846852.mykit.FourQuadrantCalendar
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.*
-import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -174,7 +178,6 @@ private fun JournalPage(c: Context, git: ListeningGitHub?, revision: Long, pendi
         catch (_: Exception) { msg = "未能完整同步 · 已保留本地内容" }
     }
     val overview = rememberLazyListState()
-    var month by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -185,41 +188,8 @@ private fun JournalPage(c: Context, git: ListeningGitHub?, revision: Long, pendi
         if (day.isEmpty() && imported > 0) Text("已合入发音消消乐 · $imported 个新词")
         if (msg.isNotEmpty()) Text(msg, style = MaterialTheme.typography.labelSmall)
         if (day.isEmpty()) {
-            val ym = YearMonth.parse(month.ifEmpty { dates.firstOrNull()?.getString("date")?.take(7) ?: YearMonth.now().toString() })
-            val available = dates.map { it.getString("date") }.toSet()
             LazyColumn(state = overview, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton({ month = ym.minusMonths(1).toString(); selected = "" }) { Text("‹ 上月") }
-                            Text("$ym", style = MaterialTheme.typography.titleLarge)
-                            TextButton({ month = ym.plusMonths(1).toString(); selected = "" }) { Text("下月 ›") }
-                        }
-                        Row { "一二三四五六日".forEach { Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Text("$it") } } }
-                        val offset = ym.atDay(1).dayOfWeek.value - 1
-                        repeat((offset + ym.lengthOfMonth() + 6) / 7) { week ->
-                            Row {
-                                repeat(7) { col ->
-                                    val n = week * 7 + col - offset + 1
-                                    val key = if (n in 1..ym.lengthOfMonth()) ym.atDay(n).toString() else ""
-                                    val has = key in available
-                                    Box(Modifier.weight(1f).height(42.dp).padding(2.dp)
-                                        .background(when { !has -> Color.Transparent; selected == key -> MaterialTheme.colorScheme.primary
-                                            else -> MaterialTheme.colorScheme.primaryContainer }, RoundedCornerShape(12.dp))
-                                        .clickable(enabled = has) { selected = if (selected == key) "" else key },
-                                        contentAlignment = Alignment.Center) {
-                                        if (key.isNotEmpty()) Text("$n", color = when {
-                                            selected == key -> MaterialTheme.colorScheme.onPrimary
-                                            has -> MaterialTheme.colorScheme.onPrimaryContainer
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f)
-                                        })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                item { JournalCalendar(dates, selected) { selected = it } }
                 item { TextButton({ selected = "" }) { Text(if (selected.isEmpty()) "全部日记 · ${dates.size}" else "$selected · 查看全部") } }
                 items(dates.filter { selected.isEmpty() || it.getString("date") == selected }) { row ->
                     val date = row.getString("date")
@@ -246,13 +216,43 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
     var draft by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    fun go(i: Int) { target = i; scope.launch { state.scrollToItem(i) } }
+    var selectable by rememberSaveable { mutableStateOf(false) }
+    val transition = remember { Animatable(1f) }
+    var navigation by remember { mutableStateOf<Job?>(null) }
+    fun go(i: Int) {
+        navigation?.cancel()
+        navigation = scope.launch {
+            val distance = i - state.firstVisibleItemIndex
+            if (kotlin.math.abs(distance) <= 4) {
+                transition.snapTo(1f)
+                target = i
+                state.animateScrollToItem(i)
+            } else {
+                transition.animateTo(0f, tween(105))
+                try {
+                    state.scrollToItem(i)
+                    target = i
+                } finally {
+                    withContext(NonCancellable) { transition.animateTo(1f, tween(195)) }
+                }
+            }
+        }
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         TextButton({ go(0) }) { Text("原口述") }
         TextButton({ go(rows.size + 1) }) { Text("中文") }
         TextButton({ go(2 * rows.size + 2) }) { Text("AI 总结") }
+        FilledTonalButton(onClick = { selectable = !selectable },
+            modifier = Modifier.testTag("journal_mode"), contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Text(if (selectable) "完成" else "编辑")
+        }
     }
-    LazyColumn(state = state, contentPadding = PaddingValues(bottom = 80.dp)) {
+    Text(if (selectable) "编辑 · 长按选词，使用系统复制或翻译" else "查看 · 轻点对照，长按查看批注或写备注",
+        style = MaterialTheme.typography.labelSmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    LazyColumn(state = state, modifier = Modifier.testTag("journal_reader").graphicsLayer {
+        alpha = transition.value
+        translationY = (1f - transition.value) * 12.dp.toPx()
+    }, contentPadding = PaddingValues(bottom = 80.dp)) {
         for (side in 0..1) {
             item {
                 Text(if (side == 0) doc.getString("title") else "中文意译", Modifier.padding(vertical = 12.dp),
@@ -264,7 +264,6 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
                                 Box(Modifier.width(30.dp).height(3.dp).background(tones.values.elementAt(i))) }
                         }
                     }
-                    Text("轻点对照原句和译文 · 长按看批注或写备注", Modifier.padding(vertical = 10.dp),
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -273,46 +272,32 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
                 val count = sentence.getJSONArray("ai").length() + notes[id].orEmpty().size
                 val index = side * (rows.size + 1) + i + 1
                 val other = (1 - side) * (rows.size + 1) + i + 1
-                val bg = if (target == index) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
-                val marks = sentence.getJSONArray("marks")
-                var layout by remember(sentence) { mutableStateOf<TextLayoutResult?>(null) }
-                val line = buildAnnotatedString {
-                    append(sentence.getString(if (side == 0) "en" else "zh"))
-                    if (count > 0) withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, fontSize = 12.sp,
-                        baselineShift = BaselineShift.Superscript)) { append(" $count") }
+                val bg by animateColorAsState(
+                    if (target == index) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    animationSpec = tween(220), label = "journal_sentence")
+                val gestures = if (selectable) Modifier else Modifier.combinedClickable(
+                    onClick = { go(other) }, onLongClick = { active = id; failed = false },
+                    onClickLabel = "查看对照", onLongClickLabel = "批注和备注")
+                Row(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(10.dp)).then(gestures)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)) {
+                    JournalLine(sentence.getString(if (side == 0) "en" else "zh"), selectable,
+                        if (side == 0) sentence.getJSONArray("marks") else null, Modifier.weight(1f))
+                    if (count > 0) Text(count.toString(), Modifier.padding(start = 3.dp),
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                 }
-                Text(line, fontSize = 18.sp, lineHeight = 30.sp, onTextLayout = { layout = it },
-                    modifier = Modifier.fillMaxWidth().background(bg, RoundedCornerShape(10.dp))
-                        .combinedClickable(onClick = { go(other) }, onLongClick = { active = id; failed = false },
-                            onClickLabel = "查看对照", onLongClickLabel = "批注和备注")
-                        .padding(horizontal = 6.dp, vertical = 5.dp).drawWithContent {
-                            drawContent()
-                            val result = layout
-                            if (side == 0 && result != null && result.layoutInput.text == line) {
-                                repeat(marks.length()) { j ->
-                                    val mark = marks.getJSONArray(j)
-                                    val color = tones.getValue(mark.getString(2))
-                                    for (pos in mark.getInt(0) until mark.getInt(1)) {
-                                        val rect = result.getBoundingBox(pos)
-                                        val y = result.getLineBaseline(result.getLineForOffset(pos)) + 4.dp.toPx()
-                                        drawLine(color, Offset(rect.left, y), Offset(rect.right, y), 2.dp.toPx())
-                                    }
-                                }
-                            }
-                        })
             }
         }
         item {
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
             Text("AI 总结", style = MaterialTheme.typography.headlineSmall)
             Text("候选单词", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleMedium)
-            Text(doc.getJSONArray("words").strings().joinToString("  ·  "), color = MaterialTheme.colorScheme.primary)
+            JournalLine(doc.getJSONArray("words").strings().joinToString("  ·  "), selectable, null, Modifier.fillMaxWidth())
             Text("常用短语", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
-            Text(doc.getJSONArray("phrases").strings().joinToString("  ·  "))
+            JournalLine(doc.getJSONArray("phrases").strings().joinToString("  ·  "), selectable, null, Modifier.fillMaxWidth())
         }
-        items(doc.getString("summary").split("\n\n")) { Text(it, Modifier.padding(top = 16.dp)) }
+        items(doc.getString("summary").split("\n\n")) { JournalLine(it, selectable, null, Modifier.fillMaxWidth().padding(top = 16.dp)) }
         item { Text("自然英文复述", Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.titleLarge) }
-        items(doc.getString("retelling").split("\n\n")) { Text(it, Modifier.padding(bottom = 12.dp)) }
+        items(doc.getString("retelling").split("\n\n")) { JournalLine(it, selectable, null, Modifier.fillMaxWidth().padding(bottom = 12.dp)) }
     }
     val sentence = rows.find { it.getString("id") == active } ?: return
     if (!editing) AlertDialog(
@@ -320,10 +305,15 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
         title = { Text("句子批注") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(sentence.getString("en"))
-                Text(sentence.getString("zh"))
+                JournalLine(sentence.getString("en"), true, null, Modifier.fillMaxWidth())
+                JournalLine(sentence.getString("zh"), true, null, Modifier.fillMaxWidth())
                 HorizontalDivider()
-                sentence.getJSONArray("ai").strings().forEach { Text("AI  ·  $it", color = tones.getValue("r")) }
+                sentence.getJSONArray("ai").strings().forEach { note ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("AI", color = tones.getValue("r"), style = MaterialTheme.typography.labelLarge)
+                        JournalLine(note, true, null, Modifier.weight(1f))
+                    }
+                }
                 notes[active].orEmpty().forEach { Text("我  ·  " + it.getString("raw")) }
                 if (sentence.getJSONArray("ai").length() == 0 && notes[active].isNullOrEmpty()) Text("暂无批注")
             }
@@ -345,4 +335,103 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
             }
         }) { Text("保存") } }
     )
+}
+
+@Composable
+private fun JournalCalendar(dates: List<JSONObject>, selected: String, pick: (String) -> Unit) {
+    if (dates.isEmpty()) return
+    val categories = remember {
+        val labels = listOf("待确认", "靠语境", "能懂", "自然")
+        JSONArray(tones.values.mapIndexed { i, color ->
+            JSONObject().put("label", labels[i]).put("color", "#%06X".format(color.toArgb() and 0xFFFFFF))
+        })
+    }
+    val days = remember(dates) {
+        JSONArray(dates.map { row ->
+            val totals = row.optJSONObject("markCounts")
+            JSONObject().put("day", row.getString("date"))
+                .put("counts", JSONArray(tones.keys.map { totals?.optInt(it, 0) ?: 0 }))
+        })
+    }
+    val end = maxOf(LocalDate.now(ZoneId.of("Asia/Shanghai")), LocalDate.parse(dates.first().getString("date")))
+    AndroidView(
+        factory = { FourQuadrantCalendar(it) },
+        modifier = Modifier.fillMaxWidth().height(252.dp).testTag("journal_calendar"),
+        onReset = null,
+        onRelease = { it.onDaySelected = null; it.destroy() },
+        update = { view ->
+            view.onDaySelected = { date ->
+                if (dates.any { it.getString("date") == date }) pick(if (date == selected) "" else date)
+            }
+            val key = days to end
+            if (view.tag != key) {
+                view.tag = key
+                view.setCalendar("口述日记", categories, days, intArrayOf(3, 10, 25),
+                    selected = selected.ifEmpty { null }, focusLatest = selected.isEmpty(),
+                    options = JSONObject().put("start", end.minusDays(365).toString()).put("end", end.toString())
+                        .put("help", "过去 366 天，每格四色对应四类下划线。颜色越深，标记越多。点日期筛选，再点取消。"))
+            } else view.selectDay(selected.ifEmpty { null })
+        }
+    )
+}
+
+// Keep exactly the same text layout when native selection is enabled or disabled.
+@SuppressLint("AppCompatCustomView")
+private class JournalText(context: Context) : android.widget.TextView(context) {
+    private val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    var marks: JSONArray? = null
+        set(value) { if (field !== value) { field = value; invalidate() } }
+
+    init {
+        background = null
+        setPadding(0, 0, 0, 0)
+        setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18f)
+        setLineSpacing(0f, 1.32f)
+        gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        setTextIsSelectable(false)
+        isClickable = false
+        isLongClickable = false
+        isFocusable = false
+    }
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        super.onDraw(canvas)
+        val lines = layout ?: return
+        val spans = marks ?: return
+        val density = resources.displayMetrics.density
+        pen.strokeWidth = 1.8f * density
+        repeat(spans.length()) { i ->
+            val mark = spans.getJSONArray(i)
+            pen.color = tones.getValue(mark.getString(2)).toArgb()
+            val start = mark.getInt(0)
+            val end = mark.getInt(1)
+            for (line in lines.getLineForOffset(start)..lines.getLineForOffset(end - 1)) {
+                val a = maxOf(start, lines.getLineStart(line))
+                val b = minOf(end, lines.getLineVisibleEnd(line))
+                if (a >= b) continue
+                val x = lines.getPrimaryHorizontal(a)
+                val right = if (b == lines.getLineEnd(line)) lines.getLineRight(line) else lines.getPrimaryHorizontal(b)
+                val y = lines.getLineBaseline(line) + 3.5f * density
+                canvas.drawLine(x, y, right, y, pen)
+            }
+        }
+    }
+}
+
+@Composable
+private fun JournalLine(value: String, selectable: Boolean, marks: JSONArray?, modifier: Modifier) {
+    val ink = LocalContentColor.current.toArgb()
+    AndroidView(factory = { JournalText(it) }, modifier = modifier, update = { view ->
+        if (view.isTextSelectable != selectable) {
+            view.clearFocus()
+            view.setTextIsSelectable(selectable)
+            view.isClickable = selectable
+            view.isLongClickable = selectable
+            view.isFocusableInTouchMode = selectable
+            view.isFocusable = selectable
+        }
+        if (view.text.toString() != value) view.text = value
+        view.setTextColor(ink)
+        view.marks = marks
+    })
 }
