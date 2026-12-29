@@ -1,6 +1,16 @@
 package com.kienhoang.dualsubreplay.listening
 
 import android.content.Context
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import com.kienhoang.dualsubreplay.assistant.AiSpanStyle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -212,7 +222,7 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
     val scope = rememberCoroutineScope()
     var target by rememberSaveable { mutableIntStateOf(-1) }
     var active by rememberSaveable { mutableStateOf("") }
-    var editing by rememberSaveable { mutableStateOf(false) }
+    val drafts = rememberSaveable { android.os.Bundle() }
     var draft by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
@@ -275,7 +285,7 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
                     if (target == index) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                     animationSpec = tween(220), label = "journal_sentence")
                 val gestures = if (selectable) Modifier else Modifier.combinedClickable(
-                    onClick = { go(other) }, onLongClick = { active = id; failed = false },
+                    onClick = { go(other) }, onLongClick = { draft = drafts.getString(id).orEmpty(); active = id; failed = false },
                     onClickLabel = "查看对照", onLongClickLabel = "批注和备注")
                 Row(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(10.dp)).then(gestures)
                     .padding(horizontal = 6.dp, vertical = 5.dp)) {
@@ -299,41 +309,201 @@ private fun JournalReader(doc: JSONObject, notes: Map<String, List<JSONObject>>,
         items(doc.getString("retelling").split("\n\n")) { JournalLine(it, selectable, null, Modifier.fillMaxWidth().padding(bottom = 12.dp)) }
     }
     val sentence = rows.find { it.getString("id") == active } ?: return
-    if (!editing) AlertDialog(
-        onDismissRequest = { active = "" },
-        title = { Text("句子批注") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                JournalLine(sentence.getString("en"), true, null, Modifier.fillMaxWidth())
-                JournalLine(sentence.getString("zh"), true, null, Modifier.fillMaxWidth())
-                HorizontalDivider()
-                sentence.getJSONArray("ai").strings().forEach { note ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("AI", color = tones.getValue("r"), style = MaterialTheme.typography.labelLarge)
-                        JournalLine(note, true, null, Modifier.weight(1f))
+    key(active) {
+        JournalNoteDialog(sentence, notes[active].orEmpty(), draft, { draft = it; drafts.putString(active, it) }, saving, failed,
+            close = { active = "" },
+            finish = {
+                if (!saving) {
+                    if (draft.isBlank()) {
+                        drafts.remove(active)
+                        draft = ""
+                        active = ""
+                    } else {
+                        saving = true
+                        JournalQueue.save(c, git, day, active, draft) { ok ->
+                            saving = false
+                            failed = !ok
+                            if (ok) { drafts.remove(active); active = ""; draft = "" }
+                        }
                     }
                 }
-                notes[active].orEmpty().forEach { Text("我  ·  " + it.getString("raw")) }
-                if (sentence.getJSONArray("ai").length() == 0 && notes[active].isNullOrEmpty()) Text("暂无批注")
+            })
+    }
+}
+
+@Composable
+private fun JournalNoteDialog(
+    sentence: JSONObject, history: List<JSONObject>, draft: String, change: (String) -> Unit,
+    saving: Boolean, failed: Boolean, close: () -> Unit, finish: () -> Unit,
+) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val feedback = remember(sentence) { sentence.getJSONArray("ai").strings().map(::journalFeedback) }
+    var fieldFocused by remember { mutableStateOf(false) }
+    var destination by remember { mutableIntStateOf(-1) }
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
+    val inputIndex = 4
+    Dialog(
+        onDismissRequest = { if (!saving) close() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        fun jump(index: Int) {
+            if (index != inputIndex) {
+                focus.clearFocus(force = true)
+                keyboard?.hide()
             }
-        },
-        dismissButton = { TextButton({ active = "" }) { Text("关闭") } },
-        confirmButton = { Button({ editing = true; draft = "" }) { Text("＋ 备注") } }
-    ) else AlertDialog(
-        onDismissRequest = { if (!saving) editing = false },
-        title = { Text("追加原话") },
-        text = { OutlinedTextField(draft, { draft = it }, enabled = !saving, minLines = 3, maxLines = 8,
-            isError = failed, supportingText = { Text(if (failed) "未能保存，请重试" else "保留原文 · 保存后自动上传") }) },
-        dismissButton = { TextButton({ editing = false }, enabled = !saving) { Text("取消") } },
-        confirmButton = { Button(enabled = !saving && draft.isNotBlank(), onClick = {
-            saving = true
-            JournalQueue.save(c, git, day, active, draft) { ok ->
-                saving = false
-                failed = !ok
-                if (ok) { editing = false; active = ""; draft = "" }
+            scrollJob?.cancel()
+            scrollJob = scope.launch {
+                destination = index
+                list.animateScrollToItem(index)
+                delay(550)
+                destination = -1
             }
-        }) { Text("保存") } }
-    )
+        }
+        // Stay at the input as the IME changes the viewport, without opening it on entry.
+        LaunchedEffect(fieldFocused, list.layoutInfo.viewportEndOffset) {
+            if (fieldFocused) list.scrollToItem(inputIndex)
+        }
+        Box(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(12.dp),
+            contentAlignment = Alignment.Center) {
+            Surface(Modifier.widthIn(max = 600.dp).fillMaxWidth().heightIn(max = 660.dp),
+                shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column {
+                    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("句子批注", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = close, enabled = !saving) { Text("关闭") }
+                        Button(onClick = finish, enabled = !saving, modifier = Modifier.testTag("journal_done")) {
+                            Text(if (saving) "保存中" else "完成")
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(top = 4.dp))
+                    Row(Modifier.weight(1f).fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 6.dp)) {
+                        LazyColumn(Modifier.weight(1f).fillMaxHeight().testTag("journal_note_content"),
+                            state = list, contentPadding = PaddingValues(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item("ai") {
+                                NoteSection(0 == destination, "批注", ai = true) {
+                                    if (feedback.isEmpty()) Text("暂无 AI 批注", style = MaterialTheme.typography.bodyMedium)
+                                    feedback.forEachIndexed { number, parts ->
+                                        if (number > 0) HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                                        parts.forEach { part ->
+                                            if (part.label.isNotBlank()) Text(part.label,
+                                                color = if (part.label == "推荐说法") MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = MaterialTheme.typography.labelMedium)
+                                            JournalFeedbackText(part)
+                                        }
+                                    }
+                                }
+                            }
+                            item("en") {
+                                NoteSection(1 == destination, "英文原话") {
+                                    JournalLine(sentence.getString("en"), true, sentence.getJSONArray("marks"), Modifier.fillMaxWidth())
+                                }
+                            }
+                            item("zh") {
+                                NoteSection(2 == destination, "中文意译") {
+                                    JournalLine(sentence.getString("zh"), true, null, Modifier.fillMaxWidth())
+                                }
+                            }
+                            item("mine") {
+                                if (history.isNotEmpty()) NoteSection(3 == destination, "我的备注 · ${history.size}") {
+                                    history.forEachIndexed { i, note ->
+                                        if (i > 0) HorizontalDivider()
+                                        JournalLine(note.getString("raw"), true, null, Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                            item("input") {
+                                NoteSection(inputIndex == destination, "写备注") {
+                                    OutlinedTextField(value = draft, onValueChange = change, enabled = !saving,
+                                        modifier = Modifier.fillMaxWidth().testTag("journal_note_input")
+                                            .onFocusChanged { fieldFocused = it.isFocused },
+                                        minLines = 2, maxLines = 5, isError = failed,
+                                        placeholder = { Text("补充原意、想用的词…") },
+                                        supportingText = { Text(if (failed) "未能保存，请重试" else "点完成保存原话，后台上传") },
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                        keyboardActions = KeyboardActions(onDone = { finish() }))
+                                }
+                            }
+                        }
+                        Column(Modifier.width(52.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton({ jump(0) }) { Icon(Icons.Filled.VerticalAlignTop, contentDescription = "置顶") }
+                            val current = if (destination >= 0) destination else if (!list.canScrollForward &&
+                                list.canScrollBackward) inputIndex else list.firstVisibleItemIndex
+                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                listOf("批注", "原文", "译文", "我的", "输入").forEachIndexed { i, title ->
+                                    if (i != 3 || history.isNotEmpty()) {
+                                        val chosen = current == i
+                                        Surface(onClick = { jump(i) }, shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                                            color = if (chosen) MaterialTheme.colorScheme.primaryContainer else Color.Transparent) {
+                                            Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                                Text(title, style = MaterialTheme.typography.labelLarge,
+                                                    color = if (chosen) MaterialTheme.colorScheme.onPrimaryContainer
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            IconButton({ jump(inputIndex) }) {
+                                Icon(Icons.Filled.VerticalAlignBottom, contentDescription = "置底到输入框")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoteSection(highlight: Boolean, label: String, ai: Boolean = false, content: @Composable () -> Unit) {
+    val bg by animateColorAsState(if (highlight) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.surfaceContainer, label = "note_anchor")
+    Column(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (ai) Text("AI", color = tones.getValue("r"), style = MaterialTheme.typography.titleSmall)
+            Text(label, style = MaterialTheme.typography.titleSmall)
+        }
+        content()
+    }
+}
+
+@Composable
+private fun JournalFeedbackText(part: JournalFeedbackPart) {
+    val accent = MaterialTheme.colorScheme.primary.toArgb()
+    val body = part.body
+    val styled = remember(body, accent) {
+        android.text.SpannableString(body.text).apply {
+            body.spans.forEach { span ->
+                fun applyStyle(style: Any) = setSpan(style, span.start, span.end, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                if (span.style == AiSpanStyle.BOLD) {
+                    applyStyle(android.text.style.StyleSpan(android.graphics.Typeface.BOLD))
+                } else {
+                    applyStyle(android.text.style.UnderlineSpan())
+                    applyStyle(android.text.style.ForegroundColorSpan(accent))
+                }
+            }
+        }
+    }
+    val ink = if (part.label == "原表达") MaterialTheme.colorScheme.onSurfaceVariant else LocalContentColor.current
+    val size = if (part.label == "原表达" || part.label == "原因") 16f else 18f
+    AndroidView(factory = { context -> JournalText(context).apply { setTextIsSelectable(true) } },
+        modifier = Modifier.fillMaxWidth(), update = { view ->
+            if (view.tag !== styled) {
+                view.tag = styled
+                view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, size)
+                view.text = styled
+            }
+            view.setTextColor(ink.toArgb())
+        })
 }
 
 @Composable
