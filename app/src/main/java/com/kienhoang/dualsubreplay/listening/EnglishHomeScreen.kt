@@ -160,6 +160,29 @@ internal fun EnglishHomeScreen(
             contentPadding = PaddingValues(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item(key = "calendar") {
+                Column(Modifier.fillMaxWidth().testTag("home_calendar")) {
+                    if (days.isEmpty()) {
+                        // Reserve the calendar's height during startup so the shortcuts don't move under a tap.
+                        Surface(Modifier.fillMaxWidth().height(252.dp), shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("学习日历", style = MaterialTheme.typography.titleMedium)
+                                if (storeError || practiceReadError) Text("本地记录读取失败")
+                                else Text("正在读取本地日历…", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        TextButton(onClick = onFeatureUsage, modifier = Modifier.align(Alignment.End).testTag("replay_feature_usage_open")) {
+                            Text("功能使用统计")
+                        }
+                    } else {
+                        ReplayPracticeCalendar(days, pronunciationIds.orEmpty(), onHomeUsage = onFeatureUsage)
+                        if (!current) Text(if (storeError || practiceReadError) "上次本地快照 · 更新失败" else "上次本地快照 · 正在更新",
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
             item(key = "daily_practice") {
                 DailyPracticeCard(daily, target, storeError || practiceReadError, onTarget = { selected ->
                     target = selected
@@ -168,17 +191,13 @@ internal fun EnglishHomeScreen(
             }
             item(key = "primary_practice") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("开始练习", style = MaterialTheme.typography.titleMedium)
                     Button(
                         onClick = onCoreLesson,
                         modifier = Modifier.fillMaxWidth().testTag("home_core360_lesson"),
                         shape = RoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("360 高频词", style = MaterialTheme.typography.titleMedium)
-                            Text("从上次练习的位置继续", style = MaterialTheme.typography.labelMedium)
-                        }
+                        Text("360 高频词", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         Text("继续 ›", style = MaterialTheme.typography.labelLarge)
                     }
                     OutlinedButton(
@@ -187,10 +206,7 @@ internal fun EnglishHomeScreen(
                         shape = RoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("发音消消乐", style = MaterialTheme.typography.titleMedium)
-                            Text("从总览选题，练未录或需要重读的发音", style = MaterialTheme.typography.labelMedium)
-                        }
+                        Text("发音消消乐", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         Text("看总览 ›", style = MaterialTheme.typography.labelLarge)
                     }
                     SpokenJournalHome(context, store, refreshGeneration)
@@ -212,26 +228,6 @@ internal fun EnglishHomeScreen(
             }
             item(key = "reminder") {
                 DailyPracticeReminderSetting()
-            }
-            item(key = "calendar") {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text("学习日历", style = MaterialTheme.typography.titleMedium)
-                            TextButton(onClick = onFeatureUsage, modifier = Modifier.testTag("replay_feature_usage_open")) {
-                                Text("功能使用统计")
-                            }
-                        }
-                        if (days.isEmpty()) {
-                            Text(if (storeError || practiceReadError) "本地记录读取失败" else "正在读取本地日历…", style = MaterialTheme.typography.bodySmall)
-                        } else {
-                            ReplayPracticeCalendar(days, pronunciationIds.orEmpty())
-                            if (!current) Text("上次本地快照 · 正在更新", style = MaterialTheme.typography.labelSmall)
-                        }
-                        if (storeError || practiceReadError) TextButton(onClick = { if (storeError) onRetry() else refreshGeneration++ }) { Text("重试读取") }
-                    }
-                }
             }
             item(key = "details") {
                 Card(Modifier.fillMaxWidth()) {
@@ -295,26 +291,21 @@ internal fun DailyPracticeCard(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = palette.surfaceContainerHigh),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("今日练习", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        when {
-                            progress == null -> if (storeError) "本地记录暂不可读" else "正在读取学习记录"
-                            goalMet -> "今日达标 · 已打卡"
-                            checkedIn -> "今日已打卡 · 继续保持"
-                            else -> "今天还没有有效练习"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (checkedIn) palette.primary else palette.onSurfaceVariant,
-                    )
-                }
+                Text("今日练习", style = MaterialTheme.typography.titleMedium)
+                if (progress != null) Text("${progress.todayPracticeCount} / $target",
+                    modifier = Modifier.padding(start = 8.dp).testTag("daily_practice_today"),
+                    style = MaterialTheme.typography.titleMedium, color = palette.primary)
+                Spacer(Modifier.weight(1f))
                 Box {
-                    TextButton(onClick = { goalOpen = true }, modifier = Modifier.testTag("daily_goal_choice")) {
-                        Text("目标 $target 项")
+                    TextButton(onClick = { goalOpen = true }, modifier = Modifier.testTag("daily_goal_choice"),
+                        contentPadding = PaddingValues(horizontal = 4.dp)) {
+                        Text("目标 $target 项 ▾")
                     }
                     DropdownMenu(expanded = goalOpen, onDismissRequest = { goalOpen = false }) {
+                        Text("每天练一项即打卡，同一题当天只计一次。", Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.labelSmall)
                         listOf(5, 10, 20, 30).forEach { count ->
                             DropdownMenuItem(text = { Text("每天 $count 项" + if (target == count) " · 已选" else "") },
                                 onClick = { goalOpen = false; onTarget(count) })
@@ -322,43 +313,27 @@ internal fun DailyPracticeCard(
                     }
                 }
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        progress == null -> if (storeError) "本地记录暂不可读" else "正在读取学习记录"
+                        goalMet -> "今日达标 · 已打卡"
+                        checkedIn -> "今日已打卡 · 继续保持"
+                        else -> "今天还没有有效练习"
+                    },
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (checkedIn) palette.primary else palette.onSurfaceVariant,
+                )
+                if (progress != null) Text("连续练习 ${progress.streakDays} 天",
+                    modifier = Modifier.testTag("daily_practice_streak"),
+                    style = MaterialTheme.typography.labelMedium, color = palette.onSurfaceVariant)
+            }
             if (progress != null) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${progress.todayPracticeCount} / $target",
-                        modifier = Modifier.weight(1f).testTag("daily_practice_today"),
-                        style = MaterialTheme.typography.headlineMedium, color = palette.primary)
-                    Text("连续练习 ${progress.streakDays} 天",
-                        modifier = Modifier.testTag("daily_practice_streak"),
-                        style = MaterialTheme.typography.labelLarge)
-                }
                 LinearProgressIndicator(
                     progress = { (progress.todayPracticeCount.toFloat() / target).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val weekdays = listOf("一", "二", "三", "四", "五", "六", "日")
-                    progress.last7Days.forEach { day ->
-                        val active = day.count > 0
-                        val today = day == progress.last7Days.lastOrNull()
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(if (today) "今" else weekdays[day.date.dayOfWeek.value - 1],
-                                style = MaterialTheme.typography.labelSmall)
-                            Surface(
-                                modifier = Modifier.padding(top = 4.dp).size(28.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (active) palette.primaryContainer else palette.surfaceVariant,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(if (active) "✓" else "·",
-                                        color = if (active) palette.onPrimaryContainer else palette.onSurfaceVariant,
-                                        style = MaterialTheme.typography.titleSmall)
-                                }
-                            }
-                        }
-                    }
-                }
-                Text("实际练习一项即打卡；今日目标按练习项计，同一项目当天不重复累计。",
-                    style = MaterialTheme.typography.labelSmall, color = palette.onSurfaceVariant)
             } else {
                 if (storeError) TextButton(onClick = onRetry) { Text("重试读取") }
                 else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())

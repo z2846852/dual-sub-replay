@@ -32,11 +32,13 @@ private val calendarColors = listOf("#65d9a8", "#68c9fc", "#f2c775", "#bb9aef")
 @Composable
 internal fun ReplayPracticeCalendar(
     days: List<OverviewDay>, pronunciationIds: Map<LocalDate, Set<String>> = emptyMap(),
+    onHomeUsage: (() -> Unit)? = null,
 ) {
     if (days.isEmpty()) {
         Text("暂无练习记录", style = MaterialTheme.typography.bodySmall)
         return
     }
+    val home = onHomeUsage != null
     val context = LocalContext.current
     val byDate = remember(days) { days.associateBy { it.date } }
     val categories = remember {
@@ -55,6 +57,9 @@ internal fun ReplayPracticeCalendar(
         })
     }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    fun select(date: String) {
+        if (date in byDate) selected = if (home && selected == date) null else date
+    }
     var jumpCount by remember { mutableStateOf(0) }
     val visibleDay = selected?.let(byDate::get) ?: days.last()
     val activeDate = visibleDay.date
@@ -69,20 +74,20 @@ internal fun ReplayPracticeCalendar(
             view.destroy()
         },
         update = { view ->
-            view.onDaySelected = { day -> if (day in byDate) selected = day }
+            view.onDaySelected = { day -> select(day) }
             val key = calendarData to jumpCount
             if (view.tag != key) {
                 view.tag = key
-                view.setCalendar("最近 366 天", categories, calendarData, intArrayOf(2, 5, 10),
+                view.setCalendar(if (home) "学习日历 · 近 366 天" else "最近 366 天", categories, calendarData, intArrayOf(2, 5, 10),
                     selected = activeDate, focusLatest = selected == null,
-                    options = JSONObject().put("start", days.first().date).put("end", days.last().date)
+                    options = JSONObject().put("allowEmpty", home).put("start", days.first().date).put("end", days.last().date)
                         .put("help", "绿：词汇条目；蓝：复述句数；橙：复习、专项和实际发音项；紫：英语视频分钟。颜色越深，记录越多。左右滑动，点日期看详情。"))
             } else view.selectDay(activeDate)
         },
     )
-    Text("词汇、复述与复习按北京时间；视频沿用设备当地日期。只统计真实记录，不会触发同步。", style = MaterialTheme.typography.labelSmall)
+    if (!home) Text("词汇、复述与复习按北京时间；视频沿用设备当地日期。只统计真实记录，不会触发同步。", style = MaterialTheme.typography.labelSmall)
     Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.testTag("replay_practice_calendar_details")) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (home) Arrangement.SpaceBetween else Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = {
                 val day = LocalDate.parse(activeDate)
                 val zone = ZoneId.systemDefault()
@@ -94,8 +99,17 @@ internal fun ReplayPracticeCalendar(
                     datePicker.maxDate = LocalDate.parse(days.last().date).atStartOfDay(zone).toInstant().toEpochMilli()
                 }.show()
             }, modifier = Modifier.testTag("replay_practice_choose_date")) { Text("选择日期 · $activeDate") }
-            if (activeDate != days.last().date) TextButton(onClick = { selected = null; jumpCount++ }) { Text("看今天") }
+            if (home && selected != null) {
+                TextButton(onClick = { selected = null; jumpCount++ }) { Text("收起 · 回今天") }
+            } else if (onHomeUsage != null) {
+                TextButton(onClick = onHomeUsage, modifier = Modifier.testTag("replay_feature_usage_open")) {
+                    Text("功能使用统计")
+                }
+            } else if (activeDate != days.last().date) {
+                TextButton(onClick = { selected = null; jumpCount++ }) { Text("看今天") }
+            }
         }
+        if (home && selected == null) return@Column
         val tally = counts(visibleDay)
         if (tally.sum() == 0) Text("当天没有这四类练习记录", style = MaterialTheme.typography.bodySmall)
         else Text(calendarLabels.indices.joinToString("  ·  ") { i -> calendarLabels[i] + " " + tally[i] },

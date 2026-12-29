@@ -32,7 +32,9 @@ class EnglishHomeStartupUiTest {
         home.assertExists()
         compose.onNodeWithTag("check_for_updates").assertIsDisplayed()
         compose.onNodeWithTag("home_settings").assertIsDisplayed()
-        compose.onNodeWithTag("daily_practice_card").assertIsDisplayed()
+        val calendar = compose.onNodeWithTag("home_calendar").assertIsDisplayed()
+        val today = compose.onNodeWithTag("daily_practice_card").assertIsDisplayed()
+        check(calendar.fetchSemanticsNode().boundsInRoot.bottom <= today.fetchSemanticsNode().boundsInRoot.top)
         // Unread history is not a zero-count completed day.
         compose.onNodeWithTag("daily_practice_today").assertDoesNotExist()
         compose.onNodeWithTag("daily_practice_streak").assertDoesNotExist()
