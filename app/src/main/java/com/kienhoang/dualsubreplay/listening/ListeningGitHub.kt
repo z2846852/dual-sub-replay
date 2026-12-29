@@ -876,6 +876,27 @@ internal class ListeningGitHub(
         }
     }
 
+    // Journal is separate from reviewed audio and learning events. Only explicit raw notes auto-upload.
+    fun journalRead(path: String): String =
+        requireNotNull(getFile(requireNotNull(vault.read()), "data/spoken-diary/$path")).first
+
+    fun journalNotes(day: LocalDate): List<String> =
+        listChildren(requireNotNull(vault.read()), "data/spoken-diary/$day/raw")
+            .filter { it.first == "file" && it.second.matches(Regex("[a-f0-9-]{36}[.]json")) }
+            .map { it.second }
+
+    fun journalAppend(day: LocalDate, id: java.util.UUID, raw: String) {
+        val token = requireNotNull(vault.read())
+        val path = "data/spoken-diary/$day/raw/$id.json"
+        val payload = JSONObject().put("message", "Append spoken journal note").put("branch", "main")
+            .put("content", Base64.encodeToString(raw.toByteArray(), Base64.NO_WRAP))
+        try {
+            request("PUT", "$base/contents/$path", token, payload.toString())
+        } catch (e: GitHubHttpException) {
+            if (e.status !in listOf(409, 422) || getFile(token, path)?.first != raw) throw e
+        }
+    }
+
     private fun getFile(
         token: String,
         path: String,

@@ -193,6 +193,7 @@ internal fun EnglishHomeScreen(
                         }
                         Text("看总览 ›", style = MaterialTheme.typography.labelLarge)
                     }
+                    SpokenJournalHome(context, store, refreshGeneration)
                 }
             }
             item(key = "quick_tools") {
