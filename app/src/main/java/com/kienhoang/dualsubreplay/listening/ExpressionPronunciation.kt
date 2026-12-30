@@ -146,8 +146,6 @@ internal fun ExpressionPronunciationScreen(
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var exchangeJob by remember { mutableStateOf<Job?>(null) }
-    var uploadReview by remember { mutableStateOf(false) }
-    var excluded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var history by remember { mutableStateOf(false) }
     var deleteDraft by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
@@ -157,17 +155,6 @@ internal fun ExpressionPronunciationScreen(
     val view = root
     val prompts = remember(view) { view?.words().orEmpty().sortedBy { it.wordId() } }
     val current = prompts.firstOrNull { it.wordId() == selected } ?: prompts.firstOrNull()
-    val uploaded = remember(view) {
-        view?.batches().orEmpty().filter { it.optBoolean("uploaded") }.mapTo(HashSet()) { it.getString("batch_id") }
-    }
-    val allAttempts = remember(view) { view?.allAttempts().orEmpty() }
-    val pending = remember(allAttempts, uploaded) {
-        allAttempts.filter { (_, a) -> !a.withheld() && a.optString("batch_id") !in uploaded }
-    }
-    val awaiting = remember(allAttempts, uploaded) {
-        allAttempts.count { (_, a) -> a.optString("batch_id") in uploaded && a.optJSONObject("result") == null }
-    }
-
     fun stopPlayback() {
         voiceJob?.cancel()
         voiceJob = null
@@ -381,12 +368,6 @@ internal fun ExpressionPronunciationScreen(
             PronunciationOverviewAction("表达默认示范", checked = autoReference,
                 testTag = "pronunciation_manage_expression_reference") { setAutoReference(!autoReference) },
             PronunciationOverviewAction("下载新增表达") { syncCatalog() },
-            PronunciationOverviewAction("上传录音 (${pending.size})", pending.isNotEmpty()) {
-                stopPlayback(); excluded = emptySet(); uploadReview = true
-            },
-            PronunciationOverviewAction("拉取表达评分 · 本机待评 $awaiting", uploaded.isNotEmpty()) {
-                runExchange("正在拉取表达评分…") { cloud.pull(store) }
-            },
         ), busy || recording, playbackMessage.ifBlank { message }, exchangeJob?.let { job -> { job.cancel() } })
     } else Dialog(onDismissRequest = ::returnToOverview,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)) {
@@ -525,54 +506,6 @@ internal fun ExpressionPronunciationScreen(
                 }
             }
         }, confirmButton = { TextButton(onClick = { history = false; stopPlayback() }) { Text("关闭") } })
-    if (uploadReview && deleteDraft == null) {
-        val included = pending.map { it.second.getString("attempt_id") }.filterNot { it in excluded }.toSet()
-        val frozen = pending.filter { it.second.optString("batch_id").isNotBlank() }
-            .groupBy { it.second.optString("batch_id") }
-            .mapValues { (_, rows) -> rows.mapTo(HashSet()) { it.second.getString("attempt_id") } }
-        AlertDialog(onDismissRequest = { uploadReview = false; stopPlayback() },
-            title = { Text("上传 " + included.size + " 条原声到私有 English") },
-            text = {
-                Column {
-                    Text("仅发送勾选的原录音、题目与练习记录到私有 English，Git 历史可能保留。已冻结的分包整批续传。")
-                    LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                        items(pending, key = { it.second.getString("attempt_id") }) { (prompt, attempt) ->
-                            val id = attempt.getString("attempt_id")
-                            val group = frozen[attempt.optString("batch_id")] ?: setOf(id)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(id in included, onCheckedChange = { check ->
-                                    excluded = if (check) excluded - group else excluded + group
-                                })
-                                Column(Modifier.weight(1f)) {
-                                    Text(PronunciationPromptKey(true, prompt.wordId()).label + " · " + if (attempt.optBoolean("reference_played")) "跟读" else "盲读")
-                                    Text(prompt.wordText(), style = MaterialTheme.typography.bodySmall)
-                                }
-                                Column {
-                                    TextButton(onClick = { playAttempt(attempt) }) { Text("回听") }
-                                    if (attempt.isExpressionDraft()) TextButton(onClick = {
-                                        stopPlayback()
-                                        deleteDraft = prompt.wordId() to id
-                                    }) { Text("删除") }
-                                    else Text("续传锁定", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !busy && included.isNotEmpty(), onClick = {
-                    if (!busy && included.isNotEmpty()) {
-                        uploadReview = false
-                        runExchange("正在校验并上传表达原声…") {
-                            cloud.upload(store, included) { progress ->
-                                withContext(Dispatchers.Main) { message = progress }
-                            }
-                        }
-                    }
-                }) { Text("确认上传") }
-            }, dismissButton = { TextButton(onClick = { uploadReview = false; stopPlayback() }) { Text("取消") } })
-    }
     deleteDraft?.let { (number, attemptId) ->
         AlertDialog(onDismissRequest = { deleteDraft = null },
             title = { Text("删除 E" + number + " 的本机录音？") },

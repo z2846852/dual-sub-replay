@@ -2,6 +2,8 @@ package com.kienhoang.dualsubreplay.listening
 
 import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -36,7 +38,7 @@ internal typealias PronunciationOverviewContent = @Composable (
 ) -> Unit
 
 internal enum class PronunciationOverviewLayout(val label: String) { LIST("列表"), GROUP("分组"), TABLE("表格"), GRID("网格") }
-internal enum class OverviewCorpus(val label: String) { ALL("单词＋表达"), WORDS("单词"), EXPRESSIONS("表达") }
+internal enum class OverviewCorpus(val label: String) { ALL("词句混练"), WORDS("单词"), EXPRESSIONS("短句 / 短语") }
 internal enum class OverviewVoice(val label: String, val reference: Boolean?) {
     INHERIT("沿用示范设置", null), SOLO("自己读", false), SHADOW("先听再跟读", true)
 }
@@ -50,9 +52,9 @@ internal class PronunciationOverviewState(private val prefs: SharedPreferences) 
     var searchOpen by mutableStateOf(false)
     var managementOpen by mutableStateOf(false)
     var viewport: OverviewViewport? = null
-    var layout by mutableStateOf(prefs.enum("overview_layout", PronunciationOverviewLayout.LIST))
+    var layout by mutableStateOf(prefs.enum("overview_layout", PronunciationOverviewLayout.GRID))
         private set
-    var sort by mutableStateOf(prefs.enum("overview_sort", PronunciationOverviewSort.ATTENTION))
+    var sort by mutableStateOf(prefs.enum("overview_sort", PronunciationOverviewSort.MIXED))
         private set
     var options by mutableStateOf(PronunciationQueueOptions(
         excludeCompleted = prefs.getBoolean("overview_exclude_completed", true),
@@ -82,7 +84,8 @@ internal class PronunciationOverviewState(private val prefs: SharedPreferences) 
     fun changeAdvance(value: Boolean) { advanceAfterSave = value; prefs.edit().putBoolean("overview_advance", value).apply() }
 }
 
-private data class OverviewLoad(val rows: List<PronunciationOverviewRow> = emptyList(), val ready: Boolean = false, val failed: Boolean = false)
+private data class OverviewLoad(val rows: List<PronunciationOverviewRow> = emptyList(), val inventory: TransferInventory = TransferInventory(),
+    val ready: Boolean = false, val failed: Boolean = false)
 
 @Composable
 private fun overviewRows(store: PronunciationStore?, expression: Boolean, retry: Int): OverviewLoad {
@@ -90,8 +93,10 @@ private fun overviewRows(store: PronunciationStore?, expression: Boolean, retry:
     LaunchedEffect(store, retry) {
         store?.changes?.collect {
             try {
-                val rows = withContext(Dispatchers.IO) { store.snapshot().pronunciationOverviewRows(expression) }
-                result = OverviewLoad(rows, ready = true)
+                result = withContext(Dispatchers.IO) {
+                    val snapshot = store.snapshot()
+                    OverviewLoad(snapshot.pronunciationOverviewRows(expression), snapshot.transferInventory(expression), ready = true)
+                }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { result = result.copy(failed = true) }
         }
@@ -110,6 +115,35 @@ internal fun PronunciationOverviewDialog(
     var retry by remember { mutableIntStateOf(0) }
     val wordLoad = overviewRows(words, false, retry)
     val expressionLoad = overviewRows(expressions, true, retry)
+    val transfers = rememberPracticeTransfers()
+    val blocked = busy || transfers.running
+    val cancelTransfer: (() -> Unit)? = if (transfers.running) transfers::cancel else onCancel
+    val statusText = transfers.progress.ifBlank { message }
+    val stores = listOfNotNull(words?.takeIf { wordLoad.ready && !wordLoad.failed },
+        expressions?.takeIf { expressionLoad.ready && !expressionLoad.failed })
+    val scoreStores = stores.filter {
+        if (it.expressionMode) expressionLoad.inventory.hasUploads else wordLoad.inventory.hasUploads
+    }
+    val pending = remember(wordLoad, expressionLoad) {
+        (wordLoad.inventory.takes.filterNot { wordLoad.failed } +
+            expressionLoad.inventory.takes.filterNot { expressionLoad.failed }).sortedByDescending { it.created }
+    }
+    val awaiting = wordLoad.inventory.awaiting + expressionLoad.inventory.awaiting
+    val stillLoading = (words != null && !wordLoad.ready && !wordLoad.failed) ||
+        (expressions != null && !expressionLoad.ready && !expressionLoad.failed)
+    var review by remember { mutableStateOf<List<ReviewTake>?>(null) }
+    review?.let { snapshot ->
+        // Never add an unreviewed attempt after the dialog opens. A deleted draft disappears immediately.
+        val live = remember(pending, snapshot) { snapshot.intersect(pending.toSet()).toList() }
+        RecordingReview(live, stores, { review = null }) { approved ->
+            review = null
+            transfers.run(stores, approved)
+        }
+    }
+    if (transfers.report.isNotBlank()) AlertDialog(onDismissRequest = transfers::dismissReport,
+        title = { Text("处理结果") },
+        text = { Text(transfers.report, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(onClick = transfers::dismissReport) { Text("完成") } })
     val all = remember(wordLoad, expressionLoad) { wordLoad.rows + expressionLoad.rows }
     val scoped = remember(all, state.corpus) { when (state.corpus) {
         OverviewCorpus.ALL -> all
@@ -118,7 +152,9 @@ internal fun PronunciationOverviewDialog(
     } }
     val options = state.options
     val queried = remember(scoped, state.query, state.sort) {
-        filterAndSortOverview(scoped, state.query, PronunciationQueueOptions(excludeCompleted = false, excludeDeferred = false), state.sort)
+        // Interleave only after applying search, membership and queue filters.
+        val sort = if (state.sort == PronunciationOverviewSort.MIXED) PronunciationOverviewSort.NUMBER else state.sort
+        filterAndSortOverview(scoped, state.query, PronunciationQueueOptions(excludeCompleted = false, excludeDeferred = false), sort)
     }
     val base = remember(queried, options.excludeCompleted, options.excludeDeferred) {
         val exclusions = options.copy(queues = emptySet())
@@ -129,20 +165,21 @@ internal fun PronunciationOverviewDialog(
             .joinToString("、") { (group, count) -> "${group} ${count} 条" }
     }
     val counts = remember(base) { PronunciationWorkQueue.entries.associateWith { queue -> base.count { it.matchesQueue(queue) } } }
-    val matches = remember(base, options.queues) {
-        if (options.queues.isEmpty()) base else base.filter { row -> options.queues.any { row.matchesQueue(it) } }
+    val matches = remember(base, options.queues, state.sort) {
+        val visible = if (options.queues.isEmpty()) base else base.filter { row -> options.queues.any { row.matchesQueue(it) } }
+        if (state.sort == PronunciationOverviewSort.MIXED) weavePrompts(visible) else visible
     }
     var practiceOptions by remember { mutableStateOf(false) }
     var requestSearchFocus by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    Dialog(onDismissRequest = { if (!busy) onClose() },
+    Dialog(onDismissRequest = { if (!blocked) onClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)) {
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 12.dp)) {
                 val density = LocalDensity.current
-                val compact = maxHeight < 460.dp || density.fontScale > 1.4f
+                val compact = maxHeight < 540.dp || density.fontScale > 1.4f
                 val columns = overviewGridColumns(maxWidth, density.fontScale)
                 val lines = remember(matches, state.layout, columns) { overviewLines(matches, state.layout, columns) }
                 val displayed = remember(lines) { lines.flatMap { it.rows } }
@@ -164,7 +201,7 @@ internal fun PronunciationOverviewDialog(
                     if (index >= 0) { restored = true; focus.clearFocus(); keyboard?.hide(); scope.launch { listState.scrollToItem(index + prefix) } }
                 }
                 fun startAt(picked: PronunciationPromptKey? = null) {
-                    if (busy || displayed.isEmpty()) return
+                    if (blocked || displayed.isEmpty()) return
                     rememberPlace(); focus.clearFocus(); keyboard?.hide()
                     val sequence = overviewSessionOrder(displayed, state.shuffle, displayed.firstOrNull { it.key == picked })
                     val first = picked ?: sequence.first().key
@@ -187,6 +224,23 @@ internal fun PronunciationOverviewDialog(
                 }
                 val filterControls: @Composable () -> Unit = {
                     Column {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(enabled = !blocked && !stillLoading && pending.isNotEmpty(), onClick = {
+                                focus.clearFocus(); keyboard?.hide(); review = pending
+                            }, modifier = Modifier.weight(1f).testTag("pronunciation_upload_all"),
+                                contentPadding = PaddingValues(horizontal = 6.dp)) { Text("上传录音 ${pending.size}") }
+                            OutlinedButton(enabled = !blocked && !stillLoading && scoreStores.isNotEmpty(), onClick = {
+                                transfers.run(scoreStores)
+                            }, modifier = Modifier.weight(1f).testTag("pronunciation_pull_all"),
+                                contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                Text(if (awaiting > 0) "拉取评分 · 待评 $awaiting" else "拉取评分")
+                            }
+                        }
+                        if (expressionLoad.ready && !expressionLoad.failed && expressionLoad.rows.isEmpty() && expressions != null) {
+                            TextButton(enabled = !blocked, onClick = { transfers.run(listOf(expressions), catalog = true) }) {
+                                Text("下载短句和短语，加入混练")
+                            }
+                        }
                         OverviewFilters(state, counts, ::toTop)
                         if (hiddenWork.isNotEmpty()) Text("另有待处理录音（$hiddenWork）；取消相应排除即可查看。",
                             modifier = Modifier.padding(vertical = 2.dp).testTag("pronunciation_hidden_work"),
@@ -202,7 +256,7 @@ internal fun PronunciationOverviewDialog(
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-                            Text("发音总览", style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                            Text("发音消消乐", style = MaterialTheme.typography.titleLarge, maxLines = 1)
                             Text("显示 ${matches.size} / 共 ${all.size}", modifier = Modifier.testTag("pronunciation_overview_count"),
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -210,9 +264,9 @@ internal fun PronunciationOverviewDialog(
                             contentPadding = PaddingValues(horizontal = 3.dp)) { Text("筛选") }
                         IconButton(onClick = { requestSearchFocus = true; state.searchOpen = true },
                             modifier = Modifier.testTag("pronunciation_overview_open_search")) { Icon(Icons.Filled.Search, "搜索编号或英文") }
-                        TextButton(onClick = { rememberPlace(); state.managementOpen = true }, enabled = !busy,
+                        TextButton(onClick = { rememberPlace(); state.managementOpen = true }, enabled = !blocked,
                             contentPadding = PaddingValues(horizontal = 4.dp), modifier = Modifier.testTag("pronunciation_overview_manage")) { Text("管理") }
-                        TextButton(onClick = onClose, enabled = !busy, contentPadding = PaddingValues(horizontal = 4.dp),
+                        TextButton(onClick = onClose, enabled = !blocked, contentPadding = PaddingValues(horizontal = 4.dp),
                             modifier = Modifier.testTag("pronunciation_overview_close")) { Text("返回") }
                     }
                     if (state.searchOpen || state.query.isNotEmpty()) {
@@ -228,11 +282,11 @@ internal fun PronunciationOverviewDialog(
                         LaunchedEffect(requestSearchFocus) { if (requestSearchFocus) { requester.requestFocus(); requestSearchFocus = false } }
                     }
                     if (!compact) filterControls()
-                    if (busy) Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (blocked) Row(verticalAlignment = Alignment.CenterVertically) {
                         LinearProgressIndicator(Modifier.weight(1f))
-                        if (onCancel != null) TextButton(onClick = onCancel) { Text("停止") }
+                        if (cancelTransfer != null) TextButton(onClick = cancelTransfer) { Text("停止") }
                     }
-                    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (statusText.isNotBlank()) Text(statusText, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (wordLoad.failed || expressionLoad.failed) Row(verticalAlignment = Alignment.CenterVertically) {
                         val names = listOfNotNull("单词".takeIf { wordLoad.failed }, "表达".takeIf { expressionLoad.failed })
                         Text(names.joinToString("、") + "读取失败；原记录保留", Modifier.weight(1f),
@@ -246,7 +300,7 @@ internal fun PronunciationOverviewDialog(
                             filterControls(); if (state.layout == PronunciationOverviewLayout.TABLE) OverviewTableHead()
                         } }
                         items(lines, key = { it.id }) { line ->
-                            OverviewResultLine(line, state.layout, columns, anchor, !busy) { startAt(it) }
+                            OverviewResultLine(line, state.layout, columns, anchor, !blocked) { startAt(it) }
                         }
                         if (matches.isEmpty()) item(key = "empty") {
                             Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -274,14 +328,14 @@ internal fun PronunciationOverviewDialog(
                         }
                     }
                     HorizontalDivider()
-                    OverviewJumpBar(enabled = !busy && displayed.isNotEmpty(),
+                    OverviewJumpBar(enabled = !blocked && displayed.isNotEmpty(),
                         expression = displayed.any { it.key.expression }, hasNext = next != null,
                         jumpWord = { displayed.firstOrNull()?.let { goTo(it.key) } },
                         jumpExpression = { displayed.firstOrNull { it.key.expression }?.let { goTo(it.key) } },
                         openNext = { next?.let { startAt(it) } }, start = { startAt() })
                 }
                 if (state.managementOpen) OverviewManagementSheet(expressionTools, onToolsMode,
-                    wordLoad.rows.size, expressionLoad.rows.size, actions, busy) { state.managementOpen = false }
+                    wordLoad.rows.size, expressionLoad.rows.size, actions, blocked) { state.managementOpen = false }
                 if (practiceOptions) OverviewPracticeSheet(state, ::toTop) { practiceOptions = false }
             }
         }

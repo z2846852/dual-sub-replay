@@ -315,8 +315,6 @@ private fun PronunciationPoolScreen(
     var comparison by remember { mutableStateOf<Pair<Int, String?>?>(null) }
     var comparisonSyncText by remember { mutableStateOf("") }
     var confirmRefill by remember { mutableStateOf(false) }
-    var uploadReview by remember { mutableStateOf(false) }
-    var uploadExcluded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
     var exchangeJob by remember { mutableStateOf<Job?>(null) }
     var recording by remember { mutableStateOf(false) }
@@ -383,11 +381,6 @@ private fun PronunciationPoolScreen(
     val submitted = remember(root, uploadedIds) {
         root?.allAttempts().orEmpty().filter { (_, a) -> a.optString("batch_id") in uploadedIds }
     }
-    val unsent = remember(root, uploadedIds) {
-        root?.allAttempts().orEmpty().filter { (_, a) -> !a.withheld() && a.optString("batch_id") !in uploadedIds }
-    }
-    val awaiting = remember(submitted) { submitted.count { (_, a) -> a.optJSONObject("result") == null } }
-    val unverifiable = remember(submitted) { submitted.count { (_, a) -> a.optJSONObject("result")?.optBoolean("provisional") == true } }
     val due = remember(completed) { completed.filter { it.retestDue(System.currentTimeMillis()) } }
     val grid = remember(tab, weakOnly, active, deferred, completed, retryIds) { when (tab) {
         PronunciationTab.TRAIN -> if (retryIds != null) retryIds.orEmpty().mapNotNull(active.associateBy { it.wordId() }::get)
@@ -691,8 +684,6 @@ private fun PronunciationPoolScreen(
         val actions = buildList {
             add(PronunciationOverviewAction("单词默认示范", !independentRound, checked = autoReference,
                 testTag = "pronunciation_manage_word_reference") { setAutoReference(!autoReference) })
-            add(PronunciationOverviewAction("上传录音 (${unsent.size})", unsent.isNotEmpty()) { uploadExcluded = emptySet(); uploadReview = true })
-            add(PronunciationOverviewAction("拉取单词评分 · 本机待评 $awaiting", uploadedIds.isNotEmpty()) { syncAnalysis() })
             add(PronunciationOverviewAction("批量审核", active.isNotEmpty()) {
                 switchTab(PronunciationTab.TRAIN); chosen = emptySet(); auditFilter = PronunciationAuditFilter.ALL; audit = true
             })
@@ -1067,47 +1058,5 @@ private fun PronunciationPoolScreen(
                 busy = busy,
             )
         }
-    }
-    if (uploadReview) {
-        val frozenBatches = unsent.filter { (_, a) -> a.optString("batch_id").isNotBlank() }
-            .groupBy { (_, a) -> a.optString("batch_id") }
-            .mapValues { (_, rows) -> rows.mapTo(HashSet()) { it.second.getString("attempt_id") } }
-        val included = unsent.map { it.second.getString("attempt_id") }.filterNot { it in uploadExcluded }.toSet()
-        AlertDialog(onDismissRequest = { uploadReview = false; stopPlayback() }, title = { Text("上传 " + included.size + " 条到私有 English") },
-            text = {
-                Column {
-                    Text("包含原始录音及可选文字，Git 历史可能保留。取消勾选只影响本次；续传以整批为单位，不撤回已写分包。")
-                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                        items(unsent, key = { it.second.getString("attempt_id") }) { (word, attempt) ->
-                            val id = attempt.getString("attempt_id")
-                            val frozenBatch = attempt.optString("batch_id")
-                            val frozen = frozenBatches[frozenBatch]
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(id in included, onCheckedChange = { check ->
-                                    val group = frozen ?: setOf(id)
-                                    uploadExcluded = if (check) uploadExcluded - group else uploadExcluded + group
-                                }, modifier = Modifier.semantics {
-                                    contentDescription = "选中上传 " + word.wordText() + " " + id.take(8)
-                                })
-                                Text("#" + word.wordId() + " " + word.wordText() + (if (frozen != null) " · 续传 " + frozenBatch.take(6) else "") +
-                                    " · " + id.take(8), modifier = Modifier.weight(1f))
-                                TextButton(onClick = { playAttempt(attempt) }) { Text("回听") }
-                            }
-                        }
-                    }
-                }
-            }, confirmButton = {
-                TextButton(enabled = included.isNotEmpty(), onClick = {
-                    stopPlayback()
-                    uploadReview = false
-                    busy = true
-                    exchangeJob = scope.launch {
-                        try { message = cloud.upload(store, included) { step -> withContext(Dispatchers.Main) { message = step } } }
-                        catch (e: CancellationException) { message = "停止上传。已写分包保留，可重新核验后续传。"; throw e }
-                        catch (e: Exception) { message = "上传失败：" + (e.message ?: "未知错误") + "；本机保留" }
-                        finally { exchangeJob = null; busy = false }
-                    }
-                }) { Text("确认上传") }
-            }, dismissButton = { TextButton(onClick = { uploadReview = false; stopPlayback() }) { Text("取消") } })
     }
 }

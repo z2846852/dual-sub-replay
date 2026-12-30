@@ -4,7 +4,7 @@ import org.json.JSONObject
 import kotlin.random.Random
 
 internal enum class PronunciationOverviewSort(val label: String) {
-    NUMBER("编号"), LOW_SCORE("低分优先"), UNRECORDED("未录优先"), ATTENTION("待办优先"),
+    MIXED("词句穿插"), NUMBER("编号"), LOW_SCORE("低分优先"), UNRECORDED("未录优先"), ATTENTION("待办优先"),
 }
 
 internal enum class PronunciationWorkQueue(val label: String) {
@@ -94,17 +94,35 @@ internal fun filterAndSortOverview(
     val number = id?.groupValues?.get(2)?.toIntOrNull()
     val expression = id?.groupValues?.get(1)?.isNotEmpty() == true
     val order = when (sort) {
-        PronunciationOverviewSort.NUMBER -> byNumber
+        PronunciationOverviewSort.NUMBER, PronunciationOverviewSort.MIXED -> byNumber
         PronunciationOverviewSort.ATTENTION -> compareBy<PronunciationOverviewRow> { it.attentionOrder }.then(byNumber)
         PronunciationOverviewSort.LOW_SCORE -> compareBy<PronunciationOverviewRow> { it.score ?: Int.MAX_VALUE }.then(byNumber)
         PronunciationOverviewSort.UNRECORDED -> compareByDescending<PronunciationOverviewRow> { it.unrecorded }.then(byNumber)
     }
-    return rows.filter { row ->
+    val sorted = rows.filter { row ->
         row.matches(options) && when {
             id != null -> row.key.number == number && row.key.expression == expression
             else -> row.text.contains(q, ignoreCase = true)
         }
     }.sortedWith(order)
+    return if (sort == PronunciationOverviewSort.MIXED) weavePrompts(sorted) else sorted
+}
+
+/** Spread the smaller set throughout this filtered round, preserving order within each bank. */
+internal fun weavePrompts(rows: List<PronunciationOverviewRow>): List<PronunciationOverviewRow> {
+    val (expressions, words) = rows.partition { it.key.expression }
+    if (words.isEmpty() || expressions.isEmpty()) return rows
+    val (frequent, sparse) = if (words.size >= expressions.size) words to expressions else expressions to words
+    return buildList(rows.size) {
+        var at = 0
+        sparse.forEachIndexed { i, item ->
+            // One of each near the start, then regular intervals, even for 360 words and 5 sentences.
+            val until = 1 + (i.toLong() * frequent.size / sparse.size).toInt()
+            while (at < until) add(frequent[at++])
+            add(item)
+        }
+        addAll(frequent.subList(at, frequent.size))
+    }
 }
 
 /** Exact exceptions behind the archive controls, for a count or a deliberate peek. These are

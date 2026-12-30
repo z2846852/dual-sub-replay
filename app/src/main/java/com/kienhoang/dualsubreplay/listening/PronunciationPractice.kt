@@ -34,7 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-private fun stageColor(stage: String): Color = when (stage) {
+internal fun stageColor(stage: String): Color = when (stage) {
     "green" -> Color(0xFF79DDA4)
     "yellow" -> Color(0xFFFFD461)
     "red" -> Color(0xFFFF8987)
@@ -51,10 +51,10 @@ private fun stageColor(stage: String): Color = when (stage) {
 
 private val ink = Color(0xFF102135)
 
-private fun scoreColor(score: Int): Color =
+internal fun scoreColor(score: Int): Color =
     Color.hsl(score.coerceIn(0, 100) * 1.2f, 1f, .5f)
 
-private fun scoreInk(color: Color): Color =
+internal fun scoreInk(color: Color): Color =
     if (color.luminance() > .179f) Color.Black else Color.White
 
 @Composable

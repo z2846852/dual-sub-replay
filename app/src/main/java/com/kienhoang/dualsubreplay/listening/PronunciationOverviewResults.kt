@@ -1,13 +1,15 @@
 package com.kienhoang.dualsubreplay.listening
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -27,24 +29,36 @@ internal fun overviewLines(rows: List<PronunciationOverviewRow>, layout: Pronunc
             listOf(OverviewLine("group_" + title, title = "$title · ${group.size}")) +
                 group.map { OverviewLine(it.key.label, listOf(it)) }
         }
-        PronunciationOverviewLayout.GRID -> rows.chunked(columns.coerceAtLeast(1)).map { OverviewLine(it.first().key.label, it) }
+        PronunciationOverviewLayout.GRID -> buildList {
+            val width = columns.coerceAtLeast(1)
+            val cells = mutableListOf<PronunciationOverviewRow>()
+            var used = 0
+            fun flush() {
+                if (cells.isNotEmpty()) add(OverviewLine(cells.first().key.label, cells.toList()))
+                cells.clear()
+                used = 0
+            }
+            for (row in rows) {
+                val span = row.gridSpan(width)
+                if (used + span > width) flush()
+                cells.add(row)
+                used += span
+            }
+            flush()
+        }
         else -> rows.map { OverviewLine(it.key.label, listOf(it)) }
     }
 
+private fun PronunciationOverviewRow.gridSpan(columns: Int) =
+    if (key.expression) minOf(columns, 2) else 1
+
 internal fun overviewGridColumns(width: Dp, fontScale: Float): Int =
     // Widen each card when accessibility text is enlarged. Keep long E previews to two lines.
-    (width.value / (106f * fontScale.coerceAtLeast(1f))).toInt().coerceIn(1, 6)
+    (width.value / (80f * fontScale.coerceAtLeast(1f))).toInt().coerceIn(1, 6)
 
 /** Keep the stage visible independently of the score: "57 分" alone doesn't say what to do. */
 @Composable
 private fun OverviewStatus(row: PronunciationOverviewRow, modifier: Modifier = Modifier) {
-    val c = MaterialTheme.colorScheme
-    val tint = when (row.stage) {
-        "red" -> c.error
-        "yellow", "review" -> c.tertiary
-        "pending", "recorded" -> c.primary
-        else -> c.onSurfaceVariant
-    }
     val stage = when (row.stage) {
         "pending" -> "待查评分"
         "recorded" -> "待上传"
@@ -52,8 +66,8 @@ private fun OverviewStatus(row: PronunciationOverviewRow, modifier: Modifier = M
     }
     val score = row.score?.let { " · ${it}分" }.orEmpty()
     val latest = (if (row.retest) "复测 · " else "") + stage + score
-    Text(latest, modifier, color = tint, style = MaterialTheme.typography.labelSmall,
-        maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(latest, modifier, color = LocalContentColor.current, style = MaterialTheme.typography.labelSmall,
+        maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -80,39 +94,60 @@ internal fun OverviewResultLine(line: OverviewLine, layout: PronunciationOvervie
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         line.rows.forEach { row ->
             val current = row.key == anchor
-            val cell = Modifier.weight(1f)
+            val base = when {
+                row.score != null -> scoreColor(row.score)
+                row.stage == "new" -> if (row.key.expression) Color(0xFFFFE6BA) else Color(0xFFD9EDFF)
+                row.stage in setOf("green", "yellow", "red", "assisted") -> stageColor("heard")
+                else -> stageColor(row.stage)
+            }
+            val fill = if (isGrid) base else lerp(c.surface, base, .22f)
+            val ink = scoreInk(fill)
+            val span = if (isGrid) row.gridSpan(columns) else 1
+            val cell = Modifier.weight(span.toFloat())
+                .clickable(enabled, role = Role.Button) { onSelect(row.key) }
                 .testTag("pronunciation_overview_" + row.key.label)
                 .semantics { selected = current }
-                .clickable(enabled, role = Role.Button) { onSelect(row.key) }
-            Surface(shape = RoundedCornerShape(if (compact) 2.dp else 10.dp),
-                color = if (current) c.secondaryContainer else c.surfaceContainerLow, modifier = cell) {
+            val shape = RoundedCornerShape(if (compact) 4.dp else 12.dp)
+            Surface(shape = shape, color = fill, contentColor = ink,
+                border = if (current) BorderStroke(3.dp, ink) else null, modifier = cell) {
+                val tap = Modifier.fillMaxWidth()
                 if (isGrid) {
-                    val density = LocalDensity.current
-                    val bodyLine = with(density) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(row.key.label + row.membership.takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty(),
-                            color = if (current) c.onSecondaryContainer else c.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(row.text, Modifier.heightIn(min = bodyLine * 2), style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        OverviewStatus(row)
+                    Column(tap.heightIn(min = 78.dp).padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(row.key.label, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                            row.score?.let {
+                                Text("${it}分", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Text(row.text, style = MaterialTheme.typography.bodySmall,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val state = when (row.stage) {
+                            "pending" -> "待查评分"
+                            "new" -> "未录"
+                            else -> pronunciationStageLabel(row.stage)
+                        }
+                        Text(listOf(row.membership, if (row.retest) "复测" else "", state)
+                            .filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 } else {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 5.dp),
+                    Row(tap.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(row.key.label, Modifier.width(46.dp), style = MaterialTheme.typography.labelLarge,
-                            color = if (current) c.onSecondaryContainer else c.onSurfaceVariant)
+                        Surface(color = base, contentColor = scoreInk(base), shape = RoundedCornerShape(8.dp)) {
+                            Text(row.key.label, Modifier.widthIn(min = 44.dp).padding(5.dp), style = MaterialTheme.typography.labelLarge,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
+                        }
                         Column(Modifier.weight(1f)) {
                             Text(row.text, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                                 maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
-                            if (row.membership.isNotBlank()) Text(row.membership, color = c.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                            if (row.membership.isNotBlank()) Text(row.membership, style = MaterialTheme.typography.labelSmall)
                         }
-                        OverviewStatus(row)
+                        OverviewStatus(row, Modifier.widthIn(max = 110.dp))
                     }
                 }
             }
         }
-        if (isGrid) repeat(columns - line.rows.size) { Spacer(Modifier.weight(1f)) }
     }
 }

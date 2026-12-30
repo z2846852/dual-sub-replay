@@ -1,6 +1,7 @@
 package com.kienhoang.dualsubreplay.listening
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -40,7 +41,6 @@ internal fun OverviewCheck(label: String, checked: Boolean, tag: String, modifie
 @Composable
 internal fun OverviewFilters(state: PronunciationOverviewState, counts: Map<PronunciationWorkQueue, Int>,
     onChange: () -> Unit) {
-    val c = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OverviewCheck("排除已完成", state.options.excludeCompleted, "pronunciation_exclude_completed", Modifier.weight(1f)) {
@@ -58,9 +58,16 @@ internal fun OverviewFilters(state: PronunciationOverviewState, counts: Map<Pron
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         group.forEach { queue ->
                             val chosen = queue in state.options.queues
-                            val bg = if (chosen) c.secondaryContainer else c.surfaceContainerLow
-                            val fg = if (chosen) c.onSecondaryContainer else c.onSurfaceVariant
-                            Column(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(bg)
+                            val accent = stageColor(when (queue) {
+                                PronunciationWorkQueue.RETRY -> "red"
+                                PronunciationWorkQueue.NEW -> "new"
+                                PronunciationWorkQueue.UPLOAD -> "recorded"
+                                PronunciationWorkQueue.CHECK_SCORE -> "pending"
+                                PronunciationWorkQueue.SCORED -> "green"
+                            })
+                            val fg = scoreInk(accent)
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(accent)
+                                .then(if (chosen) Modifier.border(2.dp, fg, RoundedCornerShape(10.dp)) else Modifier)
                                 .testTag("pronunciation_queue_" + queue.name)
                                 .toggleable(chosen, role = Role.Checkbox) {
                                     val selected = state.options.queues
@@ -69,7 +76,7 @@ internal fun OverviewFilters(state: PronunciationOverviewState, counts: Map<Pron
                                 }.heightIn(min = 48.dp).padding(vertical = 3.dp),
                                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(queue.label, color = fg, style = MaterialTheme.typography.labelSmall, maxLines = 2)
-                                Text((if (chosen) "✓ " else "") + (counts[queue] ?: 0), color = if (chosen) fg else c.onSurface,
+                                Text((if (chosen) "✓ " else "") + (counts[queue] ?: 0), color = fg,
                                     style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                             }
                         }
@@ -158,7 +165,7 @@ internal fun OverviewManagementSheet(expression: Boolean, onToolsMode: (Boolean)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().testTag("pronunciation_overview_management").verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("管理题库与录音", style = MaterialTheme.typography.titleLarge)
+            Text("题库与示范设置", style = MaterialTheme.typography.titleLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = !expression, enabled = !busy, onClick = { onToolsMode(false) }, label = { Text("单词 $words") })
                 FilterChip(selected = expression, enabled = !busy, onClick = { onToolsMode(true) }, label = { Text("表达 $expressions") })
@@ -184,7 +191,7 @@ internal fun OverviewManagementSheet(expression: Boolean, onToolsMode: (Boolean)
                     }
                 }
             }
-            Text("上传只发送录音；取回评分只更新已有分析结果。待取评分不代表已有新结果。",
+            Text("总览里的上传和拉取评分同时处理单词、短句和短语。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("返回总览") }
         }
