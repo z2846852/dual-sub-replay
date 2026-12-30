@@ -133,14 +133,16 @@ jobs:
           set -euo pipefail
           args=()
           if [[ "$EVENT" == workflow_run ]]; then
-            args+=('-Pandroid.testInstrumentationRunnerArguments.class=com.kienhoang.dualsubreplay.listening.PronunciationOverviewJourneyUiTest,com.kienhoang.dualsubreplay.listening.PronunciationNavigationQaUiTest')
+            args+=('-Pandroid.testInstrumentationRunnerArguments.class=com.kienhoang.dualsubreplay.listening.PronunciationOverviewJourneyUiTest,com.kienhoang.dualsubreplay.listening.PronunciationNavigationQaUiTest,com.kienhoang.dualsubreplay.listening.PronunciationVoiceCacheBackgroundUiTest')
           fi
           bash ./gradlew pixel2Api36DebugAndroidTest "${args[@]}" \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect --no-parallel --max-workers=2 --stacktrace
           suite=com.kienhoang.dualsubreplay.listening.PronunciationOverviewJourneyUiTest
           python3 tools/post_apk_evidence.py junit app/build/outputs/androidTest-results \
             "$suite#bothExclusionsAreIndependentAndRepresentTheActualDisplayedItems" \
-            "$suite#searchMeaningTrainingAndBackPreserveOriginalResultNotAnotherSetupScreen" | tee -a "$GITHUB_STEP_SUMMARY"
+            "$suite#searchMeaningTrainingAndBackPreserveOriginalResultNotAnotherSetupScreen" \
+            "com.kienhoang.dualsubreplay.listening.PronunciationVoiceCacheBackgroundUiTest#startedFromPageSurvivesHomeAndPausesFromNotification" \
+            "com.kienhoang.dualsubreplay.listening.PronunciationVoiceCacheBackgroundUiTest#retryUsesSavedClipsAndNotificationReportsComplete" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep emulator verification evidence
         if: always()
         uses: actions/upload-artifact@v4

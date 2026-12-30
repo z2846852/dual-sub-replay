@@ -1,0 +1,124 @@
+package com.kienhoang.dualsubreplay.listening
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.awaitCancellation
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Real Android foreground service and notification actions; fake speech transport avoids any
+ * network/Google quota or personal question data. The page and service are the production path. */
+class PronunciationVoiceCacheBackgroundUiTest {
+    @get:Rule val compose = createComposeRule()
+    private val inst get() = InstrumentationRegistry.getInstrumentation()
+    private val ctx get() = inst.targetContext
+    private val manager get() = ctx.getSystemService(NotificationManager::class.java)
+
+    private class Fixture(initial: Set<String> = emptySet(), val blockLast: Boolean = false) : PracticeVoiceBackend {
+        private val ready = ConcurrentHashMap.newKeySet<String>().also { it.addAll(initial) }
+        val requests = CopyOnWriteArrayList<String>()
+        override fun prompts() = linkedSetOf("cache-fixture-word") to linkedSetOf("cache fixture phrase")
+        override fun cached(text: String) = text in ready
+        override suspend fun download(text: String, onFailure: (String) -> Unit): Boolean {
+            requests.add(text)
+            if (blockLast && text.contains("phrase")) awaitCancellation()
+            ready.add(text)
+            return true
+        }
+    }
+    private fun notice() = manager.activeNotifications.singleOrNull {
+        it.id == PronunciationVoiceCacheDownloadService.NOTICE
+    }?.notification
+    private fun waitFor(message: String, predicate: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (predicate()) return
+            SystemClock.sleep(80)
+        }
+        assertTrue(message, predicate())
+    }
+
+    @Before fun grantNotifications() {
+        org.junit.Assume.assumeTrue("Synthetic emulator test only",
+            Build.HARDWARE in setOf("ranchu", "goldfish") || Build.FINGERPRINT.startsWith("generic"))
+        if (Build.VERSION.SDK_INT >= 33) inst.uiAutomation.grantRuntimePermission(
+            ctx.packageName, Manifest.permission.POST_NOTIFICATIONS,
+        )
+        manager.cancel(PronunciationVoiceCacheDownloadService.NOTICE)
+    }
+
+    @After fun cleanup() {
+        if (PronunciationVoiceCache.state.value.running) {
+            notice()?.actions?.firstOrNull()?.actionIntent?.send()
+            waitFor("Test task must stop") { !PronunciationVoiceCache.state.value.running }
+        }
+        manager.cancel(PronunciationVoiceCacheDownloadService.NOTICE)
+        PronunciationVoiceCache.installTestBackend(null)
+    }
+
+    @Test fun startedFromPageSurvivesHomeAndPausesFromNotification() {
+        val fixture = Fixture(blockLast = true)
+        PronunciationVoiceCache.installTestBackend(fixture)
+        val showCache = mutableStateOf(true)
+        compose.setContent { MaterialTheme {
+            if (showCache.value) PracticeVoiceCacheBar() else Text("练习页面")
+        } }
+        compose.onNodeWithTag("pronunciation_cache_refresh").performClick()
+        waitFor("real foreground notification must show one of two completed") {
+            val n = notice()
+            n != null && n.flags and Notification.FLAG_ONGOING_EVENT != 0 &&
+                n.extras.getInt(Notification.EXTRA_PROGRESS_MAX) == 2 &&
+                n.extras.getInt(Notification.EXTRA_PROGRESS) == 1 &&
+                fixture.requests.size == 2
+        }
+        compose.runOnIdle { showCache.value = false }
+        compose.onNodeWithText("练习页面").assertIsDisplayed()
+        // Use the real Android Home key rather than cancelling a composable coroutine.
+        ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME"))
+            .use { it.readBytes() }
+        waitFor("foreground cache job must still run when the app leaves foreground") {
+            PronunciationVoiceCache.state.value.running && notice()?.actions?.isNotEmpty() == true
+        }
+        val pause = requireNotNull(notice()?.actions?.firstOrNull())
+        pause.actionIntent.send()
+        waitFor("notification action must actually stop the job and leave a result notification") {
+            !PronunciationVoiceCache.state.value.running &&
+                notice()?.let { it.flags and Notification.FLAG_ONGOING_EVENT == 0 } == true
+        }
+        assertTrue(fixture.cached("cache-fixture-word"))
+        assertFalse(fixture.cached("cache fixture phrase"))
+        assertEquals(1, PronunciationVoiceCache.state.value.done)
+        assertTrue(PronunciationVoiceCache.state.value.message.contains("暂停"))
+    }
+
+    @Test fun retryUsesSavedClipsAndNotificationReportsComplete() {
+        val fixture = Fixture(initial = setOf("cache-fixture-word"))
+        PronunciationVoiceCache.installTestBackend(fixture)
+        compose.setContent { MaterialTheme { PracticeVoiceCacheBar() } }
+        compose.onNodeWithTag("pronunciation_cache_refresh").performClick()
+        waitFor("actual completion, not a mere progress label") {
+            !PronunciationVoiceCache.state.value.running &&
+                PronunciationVoiceCache.state.value.done == 2 &&
+                notice()?.let { it.flags and Notification.FLAG_ONGOING_EVENT == 0 } == true
+        }
+        assertEquals(listOf("cache fixture phrase"), fixture.requests.toList())
+        assertTrue(notice()!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("2/2"))
+        assertTrue(PronunciationVoiceCache.state.value.message.contains("全部"))
+        compose.onNodeWithTag("pronunciation_voice_cache").assertIsDisplayed()
+    }
+}

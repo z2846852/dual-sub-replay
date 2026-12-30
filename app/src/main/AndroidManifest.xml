@@ -117,6 +117,8 @@
 
         <service android:name=".listening.OfflineAudioDownloadService" android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service android:name=".listening.PronunciationVoiceCacheDownloadService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Separate offline TTS playback; original YouTube foreground service remains unchanged. -->
         <service
