@@ -4,7 +4,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
 
 class SettingsSearchTest {
     private val day = 24L * 60 * 60 * 1000
@@ -39,8 +38,9 @@ class SettingsSearchTest {
         assertEquals(listOf("Play mode"), searchSettings(entries, "pause").map { it.title })
         assertEquals(listOf("Play mode"), searchSettings(entries, "dictation").map { it.title })
         assertEquals(listOf("Play mode"), searchSettings(entries, "after each").map { it.title })
-        // All the words must be in one choice.
-        assertEquals(emptyList<SettingsSearchEntry>(), searchSettings(entries, "pause dictation"))
+        // Users can remember words from different choices of the same setting.
+        assertEquals(listOf("Play mode"), searchSettings(entries, "pause dictation").map { it.title })
+        assertTrue(searchSettings(entries, "loop dictation").isEmpty())
         assertTrue(SearchableSetting.PLAY_MODE.alsoFinds.containsAll(StudyPlayMode.entries.map { it.titleRes }))
     }
 
@@ -53,26 +53,8 @@ class SettingsSearchTest {
         assertEquals(listOf("Loop button on the playing line"), searchSettings(entries, "loop study").map { it.title })
     }
 
-    /**
-     * Search found no AI assistant setting until 2026-11-11, because nothing checked that a new
-     * switch joined [SearchableSetting]. A switch row's test tag is also its place on the page.
-     */
-    @Test
-    fun everySwitchOnTheSettingsPageCanBeFound() {
-        val switchTag = Regex("""SettingsSwitchRow\([\s\S]*?testTag = "([a-z0-9_]+)"""")
-        val tags =
-            File("src/main/java/com/kienhoang/dualsubreplay/ui")
-                .listFiles { file -> file.extension == "kt" }
-                .orEmpty()
-                .flatMap { file -> switchTag.findAll(file.readText()).map { it.groupValues[1] } }
-                .toSet()
-        assertTrue("Only ${tags.size} switches were read from the source", tags.size > 30)
-        val places = SearchableSetting.entries.mapNotNull { it.anchor }.toSet()
-        // The first row of its section, which Search already finds by the section's own name.
-        val foundByItsSection = setOf("ai_enabled_switch")
-        assertEquals(emptyList<String>(), (tags - places - foundByItsSection).sorted())
-    }
-
+    // SettingsSearchUiTest tests the rendered result, jump and destination. Do not scan
+    // composable source spelling: rows can move, change layout or use another component.
     @Test
     fun theAssistantsSettingsAreFoundInItsSection() {
         val ai = SearchableSetting.entries.filter { it.section == MoreSettingsSection.AI_ASSISTANT }

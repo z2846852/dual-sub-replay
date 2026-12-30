@@ -97,18 +97,6 @@ def parse(relative_path):
     return parser
 
 
-def published_images():
-    workflow = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
-    return set(re.findall(r"docs/images/([\w.-]+)", workflow))
-
-
-def published_release_files():
-    """Release assets that pages.yml downloads into the site root."""
-    workflow = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
-    downloads = re.findall(r"gh release download (.*) --dir _site\n", workflow)
-    return {name for line in downloads for name in re.findall(r"--pattern '([\w.-]+)'", line)}
-
-
 class SiteTest(unittest.TestCase):
     def test_pages_have_search_metadata(self):
         for path, url in PAGES.items():
@@ -155,9 +143,10 @@ class SiteTest(unittest.TestCase):
                 for entry in faq["mainEntity"]:
                     self.assertIn("<p>" + entry["acceptedAnswer"]["text"] + "</p>", html)
 
-    def test_local_links_resolve_in_published_site(self):
-        images = published_images()
-        release_files = published_release_files()
+    def test_local_links_resolve_to_source_assets(self):
+        # This fork retains upstream site sources but does not deploy Pages.
+        # Its one external release asset is not a local source file.
+        external_apk = BASE_URL + "DualSub-Replay.apk"
         for path, url in PAGES.items():
             with self.subTest(path=path):
                 for ref in parse(path).refs:
@@ -167,9 +156,8 @@ class SiteTest(unittest.TestCase):
                     relative = target.path.removeprefix(urlparse(BASE_URL).path)
                     if relative.startswith("images/"):
                         name = relative.removeprefix("images/")
-                        self.assertIn(name, images, ref)
                         self.assertTrue((ROOT / "docs/images" / name).is_file(), ref)
-                    elif relative in release_files:
+                    elif ref == external_apk:
                         continue
                     else:
                         file = SITE / (relative or "index.html")

@@ -565,6 +565,7 @@ internal fun searchSettings(
                 title.startsWith(normalizedQuery) -> 0
                 words.all { it in title } || choices.any { choice -> words.all { it in choice } } -> 1
                 words.all { it in withSection } -> 2
+                words.all { word -> word in withSection || choices.any { word in it } } -> 3
                 else -> null
             }?.let { rank -> rank to entry }
         }.sortedBy { it.first }

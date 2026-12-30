@@ -1,51 +1,14 @@
 name: Android verification
 
 on:
-  push:
+  workflow_run:
+    workflows: ["Personal Fast APK"]
+    types: [completed]
     branches: [main]
-    paths:
-      - '.github/workflows/android.yml'
-      - 'app/src/main/java/**/AppViewModel.kt'
-      - 'app/src/main/java/**/PlaybackImmersionSession.kt'
-      - 'app/src/main/java/**/ImmersionStats.kt'
-      - 'app/src/test/java/**/PlaybackImmersionSessionTest.kt'
-      - 'app/src/main/java/**/Core360Lesson.kt'
-      - 'app/src/main/java/**/WordListeningMeaningDrill.kt'
-      - 'app/src/main/java/**/DictionaryStudyPage.kt'
-      - 'app/src/test/java/**/Core360LessonTest.kt'
-      - 'app/src/main/java/**/Pronunciation*.kt'
-      - 'app/src/main/java/**/ExpressionPronunciation.kt'
-      - 'app/src/main/java/**/ListeningRecallCard.kt'
-      - 'app/src/main/java/**/RecallDraft.kt'
-      - 'app/src/main/java/**/ListeningGitHub.kt'
-      - 'app/src/main/java/**/EnglishHomeScreen.kt'
-      - 'app/src/main/java/**/ReplayPracticeCalendar.kt'
-      - 'app/src/androidTest/java/**/EnglishHomeStartupUiTest.kt'
-      - 'app/src/main/java/**/SpokenJournal.kt'
-      - 'app/src/main/java/**/JournalFeedback.kt'
-      - 'app/src/test/java/**/JournalFeedbackTest.kt'
-      - 'app/src/main/java/**/ListeningSyncPolicy.kt'
-      - 'app/src/test/java/**/ListeningSyncPolicyTest.kt'
-      - 'app/src/androidTest/java/**/RecallDraftUiTest.kt'
-      - 'app/src/androidTest/java/**/PronunciationExpressionHoldUiTest.kt'
-      - 'app/src/main/java/**/GoogleWebSpeech.kt'
-      - 'app/src/test/java/**/GoogleWebSpeechTest.kt'
-      - 'app/src/main/java/**/SubtitleColors.kt'
-      - 'app/src/main/res/values*/strings_navigation.xml'
-      - 'app/src/main/res/values*/strings_subtitle_word.xml'
-      - 'app/src/main/res/values*/strings_updates.xml'
-      - 'app/src/main/res/values*/installed_version_history.xml'
-      - 'app/src/test/java/**/Pronunciation*Test.kt'
-      - 'app/src/androidTest/java/**/PronunciationDataTest.kt'
-      - 'app/src/main/java/**/BilingualTranslateScreen.kt'
-      - 'app/src/main/java/**/LiveBilingualTranslat*.kt'
-      - 'app/src/main/java/**/SelectableTranslation.kt'
-      - 'app/src/test/java/**/LiveBilingualTranslat*Test.kt'
-      - 'app/src/androidTest/java/**/Live*Translat*UiTest.kt'
   workflow_dispatch:
     inputs:
       emulator:
-        description: "Also run API 36 emulator tests"
+        description: "Run all API 36 emulator tests (manual)"
         required: false
         default: false
         type: boolean
@@ -53,15 +16,46 @@ on:
 permissions:
   contents: read
 
+env:
+  TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+
 jobs:
+  not_verified:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Upstream build did not publish a verified package
+        env:
+          FAST_STATUS: ${{ github.event.workflow_run.conclusion }}
+        run: echo "Not verified for $TESTED_SHA. Fast package run was $FAST_STATUS; no post-package tests were run." >> "$GITHUB_STEP_SUMMARY"
+
   verify:
-    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main'
+    if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.TESTED_SHA }}
           persist-credentials: false
+      - name: Match published APK to initiating run (read only)
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NO: ${{ github.event.workflow_run.run_number }}
+        run: |
+          set -euo pipefail
+          version="3.0.$RUN_NO"
+          tag="v$version"
+          dir="$RUNNER_TEMP/published-replay"
+          mkdir -p "$dir"
+          gh release download "$tag" --dir "$dir" --pattern 'DualSub-Replay.apk' --pattern 'update-info.json'
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)"
+          python3 tools/post_apk_evidence.py apk "$dir" "$version" "$TESTED_SHA" "$commit" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check host pin and Python tooling
+        run: |
+          python3 quality/mykit/check_snapshot.py
+          python3 -m unittest discover -s tools/tests -v
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -74,6 +68,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Unit tests, Android lint, debug APK
         run: bash ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
+      - name: Verify actual JVM results
+        run: python3 tools/post_apk_evidence.py junit app/build/test-results | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Show failing tests
         if: failure()
         run: python3 tools/report_failed_tests.py app/build/test-results/ --title "Failed unit tests"
@@ -96,12 +92,14 @@ jobs:
           if-no-files-found: warn
 
   emulator:
-    if: inputs.emulator && github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main'
+    needs: verify
+    if: (inputs.emulator || github.event_name == 'workflow_run') && github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.TESTED_SHA }}
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -118,11 +116,21 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "emulator" "system-images;android-36;default;x86_64"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Offline emulator UI tests
-        run: >-
-          bash ./gradlew pixel2Api36DebugAndroidTest
-          -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
-          --no-parallel --max-workers=2 --stacktrace
+      - name: Exercise real overview, exclusions, focus and back (full suite if manually requested)
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$EVENT" == workflow_run ]]; then
+            args+=('-Pandroid.testInstrumentationRunnerArguments.class=com.kienhoang.dualsubreplay.listening.PronunciationOverviewJourneyUiTest,com.kienhoang.dualsubreplay.listening.PronunciationNavigationQaUiTest')
+          fi
+          bash ./gradlew pixel2Api36DebugAndroidTest "${args[@]}" \
+            -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect --no-parallel --max-workers=2 --stacktrace
+          suite=com.kienhoang.dualsubreplay.listening.PronunciationOverviewJourneyUiTest
+          python3 tools/post_apk_evidence.py junit app/build/outputs/androidTest-results \
+            "$suite#bothExclusionsAreIndependentAndRepresentTheActualDisplayedItems" \
+            "$suite#searchMeaningTrainingAndBackPreserveOriginalResultNotAnotherSetupScreen" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep emulator verification evidence
         if: always()
         uses: actions/upload-artifact@v4

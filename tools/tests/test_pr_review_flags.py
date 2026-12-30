@@ -128,6 +128,7 @@ class RenderTests(unittest.TestCase):
             self.assertIn("`.github/x.yml` (added)", body.read_text(encoding="utf-8"))
 
 
+@unittest.skipUnless(WORKFLOW.is_file(), "upstream-only PR workflow is not deployed by this personal fork")
 class WorkflowSafetyTests(unittest.TestCase):
     """pull_request_target has a write token, so the PR's code must never reach this workflow."""
 

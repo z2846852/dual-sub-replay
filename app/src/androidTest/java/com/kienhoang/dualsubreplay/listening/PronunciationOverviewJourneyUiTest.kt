@@ -76,7 +76,8 @@ class PronunciationOverviewJourneyUiTest {
         val done = tag("exclude_completed"); val parked = tag("exclude_deferred")
         done.assertIsDisplayed().assertIsOn(); parked.assertIsDisplayed().assertIsOn()
         val a = done.getUnclippedBoundsInRoot(); val b = parked.getUnclippedBoundsInRoot()
-        assertTrue("Both exclusions must be physically visible side by side", a.right <= b.left)
+        assertTrue("Both visible exclusions must have separate touch targets",
+            a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
         screenshot("overview-first-frame")
         row("3"); row("4"); row("E1")  // Both excluded.
         top(); done.performClick(); count(4); done.assertIsOff(); parked.assertIsOn()
@@ -84,6 +85,11 @@ class PronunciationOverviewJourneyUiTest {
         top(); parked.performClick(); count(5); row("1"); row("2")
         top(); done.performClick(); count(4); done.assertIsOn(); parked.assertIsOff()
         row("2"); row("3"); row("4"); row("E1") // Exclude only completed, not abandoned.
+        tag("overview_E1").performClick()
+        await("focus_number"); tag("focus_number").assertTextEquals("E1")
+        back(); await("overview"); count(4)
+        top(); done.assertIsOn(); parked.assertIsOff()
+        row("2"); row("E1")
         top(); parked.performClick(); count(3)
         assertEquals(before, words.snapshot().toString())
     }

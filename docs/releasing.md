@@ -10,11 +10,12 @@
 4. 以 `v3.0.<Actions run number>` 创建 GitHub Release，包含 `DualSub-Replay.apk`、SHA256、`update-info.json` 和匹配的直达差分补丁。应用内检查更新使用该仓库最新 Release。
 5. 构建失败不等于发布成功。以 [Actions](https://github.com/z2846852/dual-sub-replay/actions/workflows/personal-fast-apk.yml) 的实际最终结论及 [Release](https://github.com/z2846852/dual-sub-replay/releases/latest) 的资源为准。
 
-## 可选验证
+## 出包后的独立验证
 
-[.github/workflows/android.yml](../.github/workflows/android.yml) **仅手动触发**，检查单元测试、Android Lint 和 Debug APK；选择 emulator 时额外运行模拟器测试。不含 PR 门禁、不做代码格式检查，不会发布其他版本，也不影响快速构建流程。
+个人版仍先签名、发布可安装 APK；验证不阻塞下载、安装、本地启动或分发。不要把 APK 可下载当成测试通过。
+[Android verification](../.github/workflows/android.yml) 在 Personal Fast APK 完成后，检出该次打包的源码 SHA，下载对应 Release（不是 latest）并核对实际 APK 大小、版本、清单摘要和 tag 提交。然后验证 Kit 固定快照、Python 工具、JVM 用例、Lint 和合成数据的 API 36 模拟器交互。没有发布成功的运行标记为未验证，不会拿上一版顶替。
 
-本地可按需运行 `bash ./gradlew testDebugUnitTest lintDebug assembleDebug`。真机操作、语音输入、字幕和安装升级仍必须用实际设备验证；CI 不能代替。
+自动模拟器冒烟覆盖：同一总览的两个独立排除项、点词/表达进入练习、保留查询和筛选返回。手动勾选 emulator 可执行完整设备套件；手动源码验证并不证明 APK 身份。真机录音音质与手感不由模拟器代替。历史上游 PR 发布或 Pages 部署不是当前 fork 的流程，缺席的专用测试不算通过。
 
 ## 数据与安全
 

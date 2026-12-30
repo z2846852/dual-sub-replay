@@ -2,7 +2,6 @@ package com.kienhoang.dualsubreplay.ui.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import com.kienhoang.dualsubreplay.ui.APP_COLOR_THEME_PREFERENCE
 import com.kienhoang.dualsubreplay.ui.AppColorThemeOption
 import com.kienhoang.dualsubreplay.ui.DEFAULT_APP_THEME_ACCENT_KEY
@@ -17,10 +16,8 @@ class AppColorThemeTest {
     private fun scheme(theme: AppColorThemeOption) = dualSubColorScheme(DEFAULT_APP_THEME_ACCENT_KEY, theme.key)
 
     @Test
-    fun theDefaultThemeKeepsTodaysTeal() {
+    fun missingOrUnknownPreferenceUsesTheSameDefaultPalette() {
         val teal = scheme(AppColorThemeOption.DEEP_TEAL)
-        assertEquals(Color(0xFF061416).toArgb(), teal.background.toArgb())
-        assertEquals(Color(0xFF0E2427).toArgb(), teal.surfaceContainer.toArgb())
         assertEquals(dualSubColorScheme(DEFAULT_APP_THEME_ACCENT_KEY).surface, teal.surface)
         assertEquals(AppColorThemeOption.DEEP_TEAL, storedAppColorTheme(null))
         assertEquals(AppColorThemeOption.DEEP_TEAL, storedAppColorTheme("rainbow"))

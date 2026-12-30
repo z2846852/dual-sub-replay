@@ -206,10 +206,13 @@ class ReleaseTests(unittest.TestCase):
                     release.prepare(api, self.pr)
                 self.assertEqual(api.writes, [])
 
-    def test_every_android_ci_job_is_required(self):
-        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/android.yml").read_text()
-        jobs = workflow.split("\njobs:\n", 1)[1]
-        self.assertTrue(release.REQUIRED_JOBS.issubset(set(re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", jobs, re.MULTILINE))))
+    def test_unrelated_successful_job_cannot_replace_required_legacy_release_job(self):
+        api = FakeGitHub()
+        missing = api.jobs.pop()
+        api.jobs.append(dict(missing, name="unrelated-success"))
+        with self.assertRaisesRegex(ValueError, "All required Android jobs"):
+            release.prepare(api, self.pr)
+        self.assertEqual(api.writes, [])
 
     def test_failed_pending_or_missing_required_job_blocks_release(self):
         for name in sorted(release.REQUIRED_JOBS):
