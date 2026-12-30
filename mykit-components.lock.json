@@ -56,6 +56,16 @@
       "source": "scripts/check_snapshot.py",
       "sha": "b574c3ae57ed9bcfbdeda47b4fffbaba46ccc75d",
       "commit": "eed723a2f659c34d8075b2a11dc4c41854f87181"
+    },
+    "tools/report_failed_tests.py": {
+      "source": "compat/replay/tools/report_failed_tests.py",
+      "sha": "caa1e903c0fae00dca1d0370042c510d0809c087",
+      "commit": "8420d5825ab47e0ff3433202fb78ba0676cbb24e"
+    },
+    "tools/tests/test_report_failed_tests.py": {
+      "source": "compat/replay/tools/tests/test_report_failed_tests.py",
+      "sha": "9750c7b288f13d2fe2939d21ee21758b5e83d33d",
+      "commit": "8420d5825ab47e0ff3433202fb78ba0676cbb24e"
     }
   }
 }
