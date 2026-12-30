@@ -106,5 +106,10 @@ jobs:
           pathlib.Path('dist/update-info.json').write_text(json.dumps(data,indent=2)+'\n')
           pathlib.Path('dist/DualSub-Replay.apk.sha256').write_text(h+'  DualSub-Replay.apk\n')
           PY
-          gh release create "$tag" dist/DualSub-Replay.apk dist/DualSub-Replay.apk.sha256 dist/update-info.json dist/patches/*.patch --target "$GITHUB_SHA" --title "Replay $tag" --notes "单次编译，无模拟器等待。App 内可检查更新，支持跨版本差分，失败回退完整包。" --latest
+          # Never retarget an already-built APK to a newer default-branch commit.
+          if ! gh release create "$tag" dist/DualSub-Replay.apk dist/DualSub-Replay.apk.sha256 dist/update-info.json dist/patches/*.patch --target "$GITHUB_SHA" --title "Replay $tag" --notes "单次编译，无模拟器等待。App 内可检查更新，支持跨版本差分，失败回退完整包。" --latest; then
+            main_head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha || true)"
+            printf '::error::Release %s was not published. Built SHA %s; current main %s. The signed APK remains available under this run’s artifacts. If main advanced, dispatch Personal Fast APK on current main; do not retag this build.\n' "$tag" "$GITHUB_SHA" "${main_head:-unknown}"
+            exit 1
+          fi
           echo "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/DualSub-Replay.apk"
