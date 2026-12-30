@@ -1,4 +1,5 @@
 name: Android verification
+run-name: ${{ github.event_name == 'workflow_run' && format('After fast APK {0}, attempt {1} ({2})', github.event.workflow_run.run_number, github.event.workflow_run.run_attempt, github.event.workflow_run.conclusion) || 'Manual source verification' }}
 
 on:
   workflow_run:
@@ -17,6 +18,8 @@ permissions:
   contents: read
 
 env:
+  FAST_RUN_ID: ${{ github.event.workflow_run.id }}
+  FAST_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
   TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
@@ -28,6 +31,7 @@ jobs:
         env:
           FAST_STATUS: ${{ github.event.workflow_run.conclusion }}
         run: |
+          echo "Fast package run: [$FAST_RUN_ID, attempt $FAST_ATTEMPT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$FAST_RUN_ID/attempts/$FAST_ATTEMPT)" >> "$GITHUB_STEP_SUMMARY"
           echo "Not verified for $TESTED_SHA. Fast package run was $FAST_STATUS; no post-package tests were run." >> "$GITHUB_STEP_SUMMARY"
           exit 1  # Do not turn a missing APK into a green quality check.
 
@@ -47,6 +51,7 @@ jobs:
           RUN_NO: ${{ github.event.workflow_run.run_number }}
         run: |
           set -euo pipefail
+          echo "Fast package run: [$FAST_RUN_ID, attempt $FAST_ATTEMPT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$FAST_RUN_ID/attempts/$FAST_ATTEMPT)" >> "$GITHUB_STEP_SUMMARY"
           version="3.0.$RUN_NO"
           tag="v$version"
           dir="$RUNNER_TEMP/published-replay"
