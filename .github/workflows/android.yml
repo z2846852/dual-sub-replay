@@ -27,7 +27,9 @@ jobs:
       - name: Upstream build did not publish a verified package
         env:
           FAST_STATUS: ${{ github.event.workflow_run.conclusion }}
-        run: echo "Not verified for $TESTED_SHA. Fast package run was $FAST_STATUS; no post-package tests were run." >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "Not verified for $TESTED_SHA. Fast package run was $FAST_STATUS; no post-package tests were run." >> "$GITHUB_STEP_SUMMARY"
+          exit 1  # Do not turn a missing APK into a green quality check.
 
   verify:
     if: github.repository == 'z2846852/dual-sub-replay' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository))
@@ -69,7 +71,10 @@ jobs:
       - name: Unit tests, Android lint, debug APK
         run: bash ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
       - name: Verify actual JVM results
-        run: python3 tools/post_apk_evidence.py junit app/build/test-results | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/post_apk_evidence.py junit app/build/test-results | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Show failing tests
         if: failure()
         run: python3 tools/report_failed_tests.py app/build/test-results/ --title "Failed unit tests"
