@@ -808,6 +808,7 @@ private fun PronunciationPoolScreen(
                                 }
                                 Text(word.wordText(), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("pronunciation_focus_prompt"))
                                 ReadingHint(word.wordText(), listenFirst && !independentRound, playedHere)
+                                if (!hideHints) ReadingComparisonLine(word, attempt?.optBoolean("retest") == true)
                                 if (attempt != null && !hideHints) AttemptReviewControls(store, attempt, ready)
                                 if (!hideHints) {
                                     PronunciationComparisonStrip(word = word.wordText(),

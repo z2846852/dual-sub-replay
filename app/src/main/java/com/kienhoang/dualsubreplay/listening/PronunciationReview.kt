@@ -5,7 +5,7 @@ import org.json.JSONObject
 internal enum class ReadingCause(val label: String) {
     CLEAR("无明显错误"), PRONUNCIATION("发音偏差"), STRESS("重音 / 节奏"),
     MISREAD("读成别的词"), SKIPPED("漏读 / 多读"), UNKNOWN_WORD("不认识 / 不会读"),
-    NO_MODEL("没跟读 / 没听示范"), SLIP("口误"), AUDIO("录音问题"), UNCERTAIN("待确认"),
+    SHADOW_GAIN("跟读后改善"), NO_MODEL("没跟读 / 没听示范"), SLIP("口误"), AUDIO("录音问题"), UNCERTAIN("待确认"),
 }
 
 internal fun readingCause(key: String): ReadingCause? = ReadingCause.entries.find { it.name == key }
@@ -18,7 +18,10 @@ internal fun JSONObject.validReview(): JSONObject? = optJSONObject("result")?.ta
 
 internal fun JSONObject.suggestedCause(): ReadingCause? {
     val review = validReview() ?: return null
-    if (review.optString("status") == "uncertain") return ReadingCause.UNCERTAIN
+    if (review.optString("status") == "uncertain") {
+        return if (review.optJSONObject("review_detail")?.optString("cause") == "AUDIO") ReadingCause.AUDIO
+        else ReadingCause.UNCERTAIN
+    }
     readingCause(review.optJSONObject("review_detail")?.optString("cause").orEmpty())?.let { return it }
     if (review.optString("status") in setOf("green", "assisted")) return ReadingCause.CLEAR
     val tags = review.optJSONArray("error_tags")?.strings().orEmpty()
@@ -98,4 +101,22 @@ internal fun JSONObject.applyReadingSupplements(input: JSONObject, hashes: Map<S
             a.optString("batch_id") == detail.optString("batch_id") && entry.wordText() == detail.optString("target") &&
             a.applyReadingDetail(entry.wordText(), detail)
     }
+}
+
+// Compare the latest scored takes of this exact prompt. Keep retests in their own round.
+// Earlier attempts stay visible in history, including a mode the user corrected by hand.
+internal data class ReadingComparison(val solo: Int, val shadow: Int)
+
+internal fun JSONObject.compareReadingModes(retest: Boolean): ReadingComparison? {
+    var solo: Int? = null
+    var shadow: Int? = null
+    for (a in attempts().asReversed()) {
+        if (a.withheld() || a.optBoolean("retest") != retest || a.opt("reference_played") !is Boolean) continue
+        val score = a.validReview()?.numericPronunciationScore() ?: continue
+        if (a.reviewShadow()) {
+            if (shadow == null) shadow = score
+        } else if (solo == null) solo = score
+        if (solo != null && shadow != null) return ReadingComparison(solo, shadow)
+    }
+    return null
 }

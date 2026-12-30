@@ -45,7 +45,11 @@ internal object PronunciationVoiceCache {
     private var job: Job? = null
 
     fun available(text: String) = progress.update { s ->
-        if (text in s.all && text !in s.ready) s.copy(ready = s.ready + text) else s
+        when {
+            text !in s.all || text in s.ready -> s
+            s.missing == 1 -> s.copy(ready = s.ready + text, failed = 0, message = "")
+            else -> s.copy(ready = s.ready + text)
+        }
     }
 
     @Synchronized fun pause() { if (progress.value.running) job?.cancel() }
@@ -133,6 +137,7 @@ internal fun PracticeVoiceCacheBar(compact: Boolean = false, refreshKey: Int = 0
                 Text(when {
                     s.running -> "暂停"
                     s.failed > 0 -> "重试缺失"
+                    s.message.startsWith("已暂停") -> "继续缓存"
                     total > 0 && s.missing == 0 -> "刷新"
                     else -> "刷新并缓存"
                 })

@@ -428,6 +428,7 @@ internal fun ExpressionPronunciationScreen(
                                 PracticeMeaning(current.wordText(), lexicon, !busy && !recording,
                                     supplied = (current.opt("text_zh") as? String)?.takeIf { it.isNotBlank() }
                                         ?: (current.opt("meaning_zh") as? String)?.takeIf { it.isNotBlank() })
+                                ReadingComparisonLine(current, false)
                                 if (latest != null) AttemptReviewControls(store, latest, !recording && !busy)
                                 if (latest?.isExpressionDraft() == true) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {

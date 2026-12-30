@@ -65,4 +65,20 @@ class PronunciationReviewTest {
         assertEquals(0f, VoiceInventory().fraction, .001f)
         assertTrue(s.copy(ready = s.all).queue().isEmpty())
     }
+
+    @Test fun comparisonUsesLatestValidScoresInEachModeAndIgnoresOtherRounds() {
+        fun row(score: Int, shadow: Boolean): JSONObject = attempt().put("reference_played", shadow).also {
+            it.getJSONObject("result").put("score", score)
+        }
+        val corrected = row(94, false).put("user_shadow", true)
+        val samples = JSONArray().put(row(30, false)).put(row(80, true)).put(row(57, false))
+            .put(corrected).put(row(100, true).put("retest", true))
+            .put(row(99, false).put("withheld", true))
+            .put(row(98, true).also { it.getJSONObject("result").put("provisional", true) })
+        val word = JSONObject().put("attempts", samples)
+        assertEquals(ReadingComparison(57, 94), word.compareReadingModes(false))
+        assertNull(word.compareReadingModes(true))
+        corrected.remove("user_shadow")
+        assertEquals(ReadingComparison(94, 80), word.compareReadingModes(false))
+    }
 }

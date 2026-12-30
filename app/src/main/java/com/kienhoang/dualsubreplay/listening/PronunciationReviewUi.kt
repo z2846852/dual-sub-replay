@@ -86,6 +86,7 @@ internal fun AttemptReviewControls(store: PronunciationStore, attempt: JSONObjec
                 Icon(Icons.Filled.ArrowDropDown, "校正录音方式")
             }
             DropdownMenu(expanded = open == "mode", onDismissRequest = { open = "" }) {
+                Text("仅在本机校正，不改原始播放记录", Modifier.padding(12.dp), style = MaterialTheme.typography.labelSmall)
                 DropdownMenuItem(text = { Text("还原记录 · " + if (attempt.actualShadow()) "跟读" else "朗读") },
                     onClick = { save(null, manual) })
                 DropdownMenuItem(text = { Text("这次是朗读") }, onClick = { save(false, manual) })
@@ -106,6 +107,7 @@ internal fun AttemptReviewControls(store: PronunciationStore, attempt: JSONObjec
                 Icon(Icons.Filled.ArrowDropDown, "重选读错原因")
             }
             DropdownMenu(expanded = open == "reason", onDismissRequest = { open = "" }) {
+                Text("本机选择优先，保留原始建议", Modifier.padding(12.dp), style = MaterialTheme.typography.labelSmall)
                 DropdownMenuItem(text = { Text("恢复自动 · " + (automatic?.label ?: "待分析")) },
                     onClick = { save(attempt.opt("user_shadow") as? Boolean, null) })
                 ReadingCause.entries.forEach { cause ->
@@ -154,5 +156,22 @@ internal fun SentenceLegend() {
         Text("● 可辨", color = if (light) Color(0xFF006343) else Color(0xFF68E6B0), style = MaterialTheme.typography.labelSmall)
         Text("● 需重练", color = if (light) Color(0xFFA11133) else Color(0xFFFF8E9B), style = MaterialTheme.typography.labelSmall)
         Text("● 存疑", color = if (light) Color(0xFF884400) else Color(0xFFFFCC73), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+internal fun ReadingComparisonLine(prompt: JSONObject, retest: Boolean) {
+    val pair = remember(prompt, retest) { prompt.compareReadingModes(retest) } ?: return
+    Row(Modifier.fillMaxWidth().testTag("reading_mode_comparison"),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(if (retest) "最近复测" else "同题最近评分", style = MaterialTheme.typography.labelSmall)
+        for ((label, score) in listOf("朗读" to pair.solo, "跟读" to pair.shadow)) {
+            val color = scoreColor(score)
+            Surface(color = color, contentColor = scoreInk(color),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp)) {
+                Text("$label $score", Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
