@@ -6,7 +6,8 @@ import java.time.ZoneId
 import org.json.JSONObject
 
 internal data class VoiceSample(val word: JSONObject, val attempt: JSONObject, val result: JSONObject) {
-    val assisted = attempt.optBoolean("reference_played") || result.optString("status") == "assisted"
+    val assisted = (attempt.opt("user_shadow") as? Boolean) ?:
+        (attempt.actualShadow() || result.optString("status") == "assisted")
     val passed = result.optString("status") in setOf("green", "assisted")
     val time = runCatching { Instant.parse(attempt.optString("created_at")) }.getOrNull()
     val score = result.numericPronunciationScore()

@@ -40,7 +40,7 @@ internal typealias PronunciationOverviewContent = @Composable (
 internal enum class PronunciationOverviewLayout(val label: String) { LIST("列表"), GROUP("分组"), TABLE("表格"), GRID("网格") }
 internal enum class OverviewCorpus(val label: String) { ALL("词句混练"), WORDS("单词"), EXPRESSIONS("短句 / 短语") }
 internal enum class OverviewVoice(val label: String, val reference: Boolean?) {
-    INHERIT("沿用示范设置", null), SOLO("自己读", false), SHADOW("先听再跟读", true)
+    INHERIT("沿用旧设置", null), SOLO("朗读", false), SHADOW("跟读", true)
 }
 
 private inline fun <reified T : Enum<T>> SharedPreferences.enum(key: String, fallback: T): T =
@@ -49,6 +49,8 @@ private inline fun <reified T : Enum<T>> SharedPreferences.enum(key: String, fal
 /** File holds display preferences only. No recording, queue membership or score is changed here. */
 internal class PronunciationOverviewState(private val prefs: SharedPreferences) {
     var query by mutableStateOf("")
+    var causeFilter by mutableStateOf("")
+    var modeFilter by mutableStateOf("")
     var searchOpen by mutableStateOf(false)
     var managementOpen by mutableStateOf(false)
     var viewport: OverviewViewport? = null
@@ -151,10 +153,14 @@ internal fun PronunciationOverviewDialog(
         OverviewCorpus.EXPRESSIONS -> expressionLoad.rows
     } }
     val options = state.options
-    val queried = remember(scoped, state.query, state.sort) {
+    val queried = remember(scoped, state.query, state.sort, state.causeFilter, state.modeFilter) {
         // Interleave only after applying search, membership and queue filters.
         val sort = if (state.sort == PronunciationOverviewSort.MIXED) PronunciationOverviewSort.NUMBER else state.sort
-        filterAndSortOverview(scoped, state.query, PronunciationQueueOptions(excludeCompleted = false, excludeDeferred = false), sort)
+        val filtered = scoped.filter { row ->
+            (state.modeFilter.isEmpty() || row.recordedMode == state.modeFilter) &&
+                (state.causeFilter.isEmpty() || row.cause == state.causeFilter)
+        }
+        filterAndSortOverview(filtered, state.query, PronunciationQueueOptions(excludeCompleted = false, excludeDeferred = false), sort)
     }
     val base = remember(queried, options.excludeCompleted, options.excludeDeferred) {
         val exclusions = options.copy(queues = emptySet())
@@ -179,7 +185,7 @@ internal fun PronunciationOverviewDialog(
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 12.dp)) {
                 val density = LocalDensity.current
-                val compact = maxHeight < 540.dp || density.fontScale > 1.4f
+                val compact = maxHeight < 620.dp || density.fontScale > 1.25f || state.searchOpen
                 val columns = overviewGridColumns(maxWidth, density.fontScale)
                 val lines = remember(matches, state.layout, columns) { overviewLines(matches, state.layout, columns) }
                 val displayed = remember(lines) { lines.flatMap { it.rows } }
@@ -239,6 +245,12 @@ internal fun PronunciationOverviewDialog(
                         if (expressionLoad.ready && !expressionLoad.failed && expressionLoad.rows.isEmpty() && expressions != null) {
                             TextButton(enabled = !blocked, onClick = { transfers.run(listOf(expressions), catalog = true) }) {
                                 Text("下载短句和短语，加入混练")
+                            }
+                        }
+                        PracticeVoiceCacheBar(compact = true, refreshKey = all.size)
+                        if (state.modeFilter.isNotEmpty() || state.causeFilter.isNotEmpty()) {
+                            TextButton(onClick = { state.modeFilter = ""; state.causeFilter = ""; toTop() }) {
+                                Text(listOf(state.modeFilter, state.causeFilter, "清除 ×").filter { it.isNotEmpty() }.joinToString(" · "))
                             }
                         }
                         OverviewFilters(state, counts, ::toTop)
@@ -308,6 +320,7 @@ internal fun PronunciationOverviewDialog(
                                     loading -> "正在读取本机题库…"
                                     state.query.isNotBlank() -> "当前范围没有匹配「${state.query.trim()}」的题。"
                                     options.queues.isNotEmpty() -> "当前范围没有这些练习状态。"
+                                    state.modeFilter.isNotEmpty() || state.causeFilter.isNotEmpty() -> "没有符合录音方式和原因筛选的题目。"
                                     scoped.isEmpty() -> "本机还没有这类题。"
                                     else -> "这组题都被排除了。"
                                 }
@@ -319,6 +332,8 @@ internal fun PronunciationOverviewDialog(
                                     options.queues.isNotEmpty() -> TextButton(onClick = {
                                         state.changeOptions(options.copy(queues = emptySet())); toTop()
                                     }, modifier = Modifier.testTag("pronunciation_overview_clear_queues")) { Text("查看所有练习状态") }
+                                    state.modeFilter.isNotEmpty() || state.causeFilter.isNotEmpty() ->
+                                        TextButton(onClick = { state.modeFilter = ""; state.causeFilter = ""; toTop() }) { Text("清除录音筛选") }
                                     scoped.isEmpty() && state.corpus == OverviewCorpus.EXPRESSIONS ->
                                         TextButton(onClick = { state.managementOpen = true; onToolsMode(true) }) { Text("管理表达题库") }
                                     scoped.isNotEmpty() -> Text("想翻以前的练习，可以取消上方对应的排除项。",

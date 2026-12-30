@@ -256,11 +256,11 @@ internal fun PronunciationPoolDialog(
     if (expressionMode && expressions != null) {
         ExpressionPronunciationScreen(expressions, onOverview = ::openOverview, onClose = { openOverview(focusRequest) },
             requestedId = focusRequest?.takeIf { it.expression }?.number, requestSerial = serial,
-            overviewContent = overviewContent, session = session)
+            overviewContent = overviewContent, session = session, voiceState = overviewState)
     } else if (!expressionMode && words != null) {
         PronunciationPoolScreen(words, { openOverview(focusRequest) }, onOverview = ::openOverview,
             requestedId = focusRequest?.takeUnless { it.expression }?.number, requestSerial = serial,
-            overviewContent = overviewContent, onResumePractice = {
+            overviewContent = overviewContent, voiceState = overviewState, onResumePractice = {
                 deck = null
                 focusRequest = null
                 overview = false
@@ -283,7 +283,7 @@ private fun PronunciationPoolScreen(
     store: PronunciationStore, onClose: () -> Unit, onOverview: (PronunciationPromptKey?) -> Unit,
     requestedId: Int? = null, requestSerial: Int = 0,
     overviewContent: PronunciationOverviewContent? = null, onResumePractice: () -> Unit = {},
-    session: PronunciationFocusSession? = null,
+    session: PronunciationFocusSession? = null, voiceState: PronunciationOverviewState? = null,
 ) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -300,7 +300,8 @@ private fun PronunciationPoolScreen(
     val drafts = remember(context) { context.getSharedPreferences("pronunciation_word_drafts_v1", Context.MODE_PRIVATE) }
     var autoReference by remember { mutableStateOf(prefs.getBoolean("reference", false)) }
     val lexicon = rememberPracticeLexicon()
-    val listenFirst = session?.listenFirst ?: autoReference
+    val listenFirst = if (voiceState != null) voiceState.voice.reference ?: autoReference
+        else session?.listenFirst ?: autoReference
     var useKk by remember { mutableStateOf(prefs.getBoolean("pronunciation_kk", false)) }
     var weakOnly by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
@@ -389,8 +390,8 @@ private fun PronunciationPoolScreen(
         PronunciationTab.DEFERRED -> deferred
         PronunciationTab.SUMMARY -> emptyList()
     } }
-    val stages = remember(root, grid) { grid.associate { it.wordId() to (root?.practiceStage(it) ?: "new") } }
     val current = grid.firstOrNull { it.wordId() == selected }
+    var playedHere by remember(current?.wordId(), requestSerial, overviewContent != null, tab) { mutableStateOf(false) }
     val draftKey = current?.let { (if (tab == PronunciationTab.ARCHIVE) "retest_" else "word_") + it.wordId() }
     var transcript by remember(draftKey) {
         mutableStateOf(draftKey?.let { key ->
@@ -456,7 +457,7 @@ private fun PronunciationPoolScreen(
         appliedRequest = requestSerial
     }
 
-    fun playMedia(error: String, referenceWord: Int? = null, setSource: (MediaPlayer) -> Unit) {
+    fun playMedia(error: String, referenceWord: Int? = null, phone: Boolean = false, setSource: (MediaPlayer) -> Unit) {
         fun fail() {
             stopPlayback()
             playbackNotice = error
@@ -468,8 +469,9 @@ private fun PronunciationPoolScreen(
             media.setOnPreparedListener { prepared ->
                 if (player === prepared && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     runCatching { prepared.start() }.onSuccess {
-                        playbackNotice = if (referenceWord != null) "正在播放示范" else "正在回听原音"
+                        playbackNotice = if (referenceWord != null || phone) "正在播放示范" else "正在回听原音"
                         if (referenceWord != null) {
+                            playedHere = true
                             prefs.edit().putLong("reference_at_$referenceWord", System.currentTimeMillis()).apply()
                         }
                     }.onFailure { fail() }
@@ -500,11 +502,11 @@ private fun PronunciationPoolScreen(
         }
     }
 
-    fun playPhone(word: JSONObject, id: String) {
+    fun playPhone(id: String) {
         if (recording || busy || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         stopPlayback()
         referencePlaying = true
-        playMedia("音素示范播放失败", word.wordId()) { media ->
+        playMedia("音素示范播放失败", phone = true) { media ->
             context.assets.openFd("pronunciation-phones/$id.ogg").use { src ->
                 media.setDataSource(src.fileDescriptor, src.startOffset, src.length)
             }
@@ -514,7 +516,7 @@ private fun PronunciationPoolScreen(
     LaunchedEffect(current?.wordId(), listenFirst, tab, independentRound, requestedId, requestSerial, appliedRequest, overviewContent != null) {
         val word = current
         if (word != null && (requestedId == null || appliedRequest == requestSerial) &&
-            overviewContent == null && listenFirst && !independentRound && tab == PronunciationTab.TRAIN && !recording) playReference(word)
+            overviewContent == null && listenFirst && !independentRound && tab != PronunciationTab.SUMMARY && !recording) playReference(word)
     }
 
     fun openSessionItem(key: PronunciationPromptKey) {
@@ -558,7 +560,9 @@ private fun PronunciationPoolScreen(
         focus.clearFocus()
         keyboard?.hide()
         val isRetest = tab == PronunciationTab.ARCHIVE
-        val hadReference = heardRecentReference(System.currentTimeMillis(), prefs.getLong("reference_at_" + id, 0))
+        val recent = heardRecentReference(System.currentTimeMillis(), prefs.getLong("reference_at_" + id, 0))
+        val hadReference = playedHere
+        val planned = listenFirst && !independentRound
         val stop = AtomicBoolean(false)
         stopPlayback()
         captureStop = stop
@@ -576,7 +580,7 @@ private fun PronunciationPoolScreen(
                 if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
                 withContext(Dispatchers.IO) {
                     currentCoroutineContext().ensureActive()
-                    store.addAttempt(id, note, hadReference, wav, isRetest)
+                    store.addAttempt(id, note, hadReference, wav, isRetest, planned, recent)
                 }
                 message = "已保存 #" + id + if (isRetest) " 复测" else ""
                 saved = true
@@ -682,8 +686,11 @@ private fun PronunciationPoolScreen(
 
     if (overviewContent != null) {
         val actions = buildList {
-            add(PronunciationOverviewAction("单词默认示范", !independentRound, checked = autoReference,
-                testTag = "pronunciation_manage_word_reference") { setAutoReference(!autoReference) })
+            add(PronunciationOverviewAction("词句自动跟读", !independentRound, checked = listenFirst,
+                testTag = "pronunciation_manage_word_reference") {
+                if (voiceState == null) setAutoReference(!listenFirst)
+                else voiceState.changeVoice(if (listenFirst) OverviewVoice.SOLO else OverviewVoice.SHADOW)
+            })
             add(PronunciationOverviewAction("批量审核", active.isNotEmpty()) {
                 switchTab(PronunciationTab.TRAIN); chosen = emptySet(); auditFilter = PronunciationAuditFilter.ALL; audit = true
             })
@@ -782,7 +789,6 @@ private fun PronunciationPoolScreen(
                         val latest = word.latest() ?: word.attempts().lastOrNull { it.withheld() && !it.optBoolean("retest") }
                         val attempt = if (tab == PronunciationTab.ARCHIVE) lastRetest ?: latest else latest
                         val result = attempt?.optJSONObject("result")
-                        val stage = stages[word.wordId()] ?: "new"
                         val ready = !busy && !recording
                         val hideHints = independentRound || archiveRetest
                         Surface(Modifier.fillMaxSize().testTag("pronunciation_focus"), color = MaterialTheme.colorScheme.background) {
@@ -790,13 +796,19 @@ private fun PronunciationPoolScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(word.wordId().toString(), style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).testTag("pronunciation_focus_number"))
-                                    PronunciationBadge(stage, result?.numericPronunciationScore())
+                                    ReadingModeMenu(listenFirst && !independentRound, ready) { shadow ->
+                                        stopPlayback()
+                                        independentRound = false
+                                        if (voiceState == null) setAutoReference(shadow)
+                                        else voiceState.changeVoice(if (shadow) OverviewVoice.SHADOW else OverviewVoice.SOLO)
+                                        if (shadow && listenFirst) playReference(word)
+                                    }
+                                    PronunciationBadge(root.pronunciationStageFor(attempt), result?.numericPronunciationScore())
                                     TextButton(onClick = { history = true }, enabled = ready) { Text("历史") }
                                 }
                                 Text(word.wordText(), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("pronunciation_focus_prompt"))
-                                val recent = heardRecentReference(System.currentTimeMillis(), prefs.getLong("reference_at_" + word.wordId(), 0))
-                                Text(if (recent) "刚听过本题示范，本次录音算跟读" else "未听本题示范，本次录音算盲读",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                                ReadingHint(word.wordText(), listenFirst && !independentRound, playedHere)
+                                if (attempt != null && !hideHints) AttemptReviewControls(store, attempt, ready)
                                 if (!hideHints) {
                                     PronunciationComparisonStrip(word = word.wordText(),
                                             heard = parsePronunciationHeard(result?.optJSONObject("heard")), enabled = ready,
@@ -804,7 +816,7 @@ private fun PronunciationPoolScreen(
                                             onNotation = { useKk = !useKk; prefs.edit().putBoolean("pronunciation_kk", useKk).apply() },
                                             playStandard = { if (referencePlaying) stopPlayback() else playReference(word) },
                                             playOriginal = if (attempt != null) ({ playAttempt(attempt) }) else null,
-                                            playPhone = { playPhone(word, it) }, onOpen = { openComparison(word, attempt) })
+                                            playPhone = { playPhone(it) }, onOpen = { openComparison(word, attempt) })
                                     PracticeMeaning(word.wordText(), lexicon, ready)
                                     if (result != null) {
                                         val feedback = pronunciationFeedback(result)
@@ -1016,6 +1028,7 @@ private fun PronunciationPoolScreen(
                         Text(listOf(whenLocal, if (attempt.optBoolean("retest")) "复测" else "练习",
                             if (attempt.optBoolean("reference_played")) "听过参考音" else "未听参考音").joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall)
+                        AttemptReviewControls(store, attempt, !busy && !recording)
                         if (attempt.optString("transcript").isNotBlank()) Text("输入法：" + attempt.optString("transcript"))
                         if (result != null) {
                             Text(pronunciationFeedback(result))
@@ -1051,7 +1064,7 @@ private fun PronunciationPoolScreen(
                 onNotation = { useKk = !useKk; prefs.edit().putBoolean("pronunciation_kk", useKk).apply() },
                 playStandard = { playReference(word) },
                 playOriginal = if (attempt != null) ({ playAttempt(attempt) }) else null,
-                playPhone = { playPhone(word, it) },
+                playPhone = { playPhone(it) },
                 playbackNotice = playbackNotice,
                 syncThisBatch = if (batchId in uploadedIds) ({ syncAnalysis(batchId) }) else null,
                 syncText = comparisonSyncText,

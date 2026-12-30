@@ -122,6 +122,7 @@ internal fun ExpressionPronunciationScreen(
     store: PronunciationStore, onOverview: (PronunciationPromptKey?) -> Unit, onClose: () -> Unit,
     requestedId: Int? = null, requestSerial: Int = 0,
     overviewContent: PronunciationOverviewContent? = null, session: PronunciationFocusSession? = null,
+    voiceState: PronunciationOverviewState? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -133,7 +134,8 @@ internal fun ExpressionPronunciationScreen(
     var selected by remember { mutableIntStateOf(requestedId ?: prefs.getInt("selected", 1)) }
     var appliedRequest by remember { mutableIntStateOf(-1) }
     var autoReference by remember { mutableStateOf(prefs.getBoolean("reference", false)) }
-    val listenFirst = session?.listenFirst ?: autoReference
+    val listenFirst = if (voiceState != null) voiceState.voice.reference ?: autoReference
+        else session?.listenFirst ?: autoReference
     val lexicon = rememberPracticeLexicon()
     var recording by remember { mutableStateOf(false) }
     var recordJob by remember { mutableStateOf<Job?>(null) }
@@ -155,6 +157,7 @@ internal fun ExpressionPronunciationScreen(
     val view = root
     val prompts = remember(view) { view?.words().orEmpty().sortedBy { it.wordId() } }
     val current = prompts.firstOrNull { it.wordId() == selected } ?: prompts.firstOrNull()
+    var playedHere by remember(current?.wordId(), requestSerial, overviewContent != null) { mutableStateOf(false) }
     fun stopPlayback() {
         voiceJob?.cancel()
         voiceJob = null
@@ -252,6 +255,7 @@ internal fun ExpressionPronunciationScreen(
                 if (player === prepared && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     runCatching { prepared.start() }.onSuccess {
                         playbackMessage = if (reference != null) "正在播放参考发音" else "正在回听原音"
+                        if (reference != null) playedHere = true
                         if (reference != null) prefs.edit().putLong(
                             "reference_at_" + reference.expressionId(), System.currentTimeMillis()
                         ).apply()
@@ -277,7 +281,7 @@ internal fun ExpressionPronunciationScreen(
             voiceJob = null
             if (file == null) {
                 playing = false
-                playbackMessage = "参考音暂不可用，仍可盲读。"
+                playbackMessage = "参考音暂不可用，仍可朗读。"
             } else playFile(file, prompt)
         }
     }
@@ -316,7 +320,8 @@ internal fun ExpressionPronunciationScreen(
         val token = AtomicBoolean(false)
         val id = prompt.wordId()
         val willReplace = prompt.attempts().any { it.isExpressionDraft() && !it.withheld() }
-        val hadReference = heardRecentReference(System.currentTimeMillis(),
+        val hadReference = playedHere
+        val recent = heardRecentReference(System.currentTimeMillis(),
             prefs.getLong("reference_at_" + prompt.expressionId(), 0))
         stopPlayback()
         stopToken = token
@@ -334,10 +339,10 @@ internal fun ExpressionPronunciationScreen(
                 if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
                 withContext(Dispatchers.IO) {
                     currentCoroutineContext().ensureActive()
-                    store.addAttempt(id, "", hadReference, wav, false)
+                    store.addAttempt(id, "", hadReference, wav, false, listenFirst, recent)
                 }
                 message = (if (willReplace) "已替换待上传录音 E" else "已保存 E") + prompt.wordId() +
-                    if (hadReference) " · 跟读" else " · 盲读"
+                    if (hadReference) " · 跟读" else " · 朗读"
                 saved = true
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { message = "未保存：" + (e.message ?: "录音失败") }
@@ -365,8 +370,11 @@ internal fun ExpressionPronunciationScreen(
 
     if (overviewContent != null) {
         overviewContent(listOf(
-            PronunciationOverviewAction("表达默认示范", checked = autoReference,
-                testTag = "pronunciation_manage_expression_reference") { setAutoReference(!autoReference) },
+            PronunciationOverviewAction("词句自动跟读", checked = listenFirst,
+                testTag = "pronunciation_manage_expression_reference") {
+                if (voiceState == null) setAutoReference(!listenFirst)
+                else voiceState.changeVoice(if (listenFirst) OverviewVoice.SOLO else OverviewVoice.SHADOW)
+            },
             PronunciationOverviewAction("下载新增表达") { syncCatalog() },
         ), busy || recording, playbackMessage.ifBlank { message }, exchangeJob?.let { job -> { job.cancel() } })
     } else Dialog(onDismissRequest = ::returnToOverview,
@@ -389,19 +397,27 @@ internal fun ExpressionPronunciationScreen(
                 } else {
                     val latest = current.latest()
                     val result = latest?.optJSONObject("result")
-                    val recent = heardRecentReference(System.currentTimeMillis(), prefs.getLong("reference_at_" + current.expressionId(), 0))
+                    val marks = latest?.sentenceMarks(current.wordText()).orEmpty()
                     val index = prompts.indexOfFirst { it.wordId() == current.wordId() }
                     Surface(Modifier.fillMaxSize().testTag("pronunciation_focus"), color = MaterialTheme.colorScheme.background) {
                             ExpressionCaptureLayout(Modifier.fillMaxSize().padding(vertical = 10.dp), promptKey = current.wordId(), details = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(PronunciationPromptKey(true, current.wordId()).label,
                                         modifier = Modifier.weight(1f).testTag("pronunciation_focus_number"), style = MaterialTheme.typography.labelLarge)
+                                    ReadingModeMenu(listenFirst, !busy && !recording) { shadow ->
+                                        stopPlayback()
+                                        if (voiceState == null) setAutoReference(shadow)
+                                        else voiceState.changeVoice(if (shadow) OverviewVoice.SHADOW else OverviewVoice.SOLO)
+                                        if (shadow && listenFirst) playReference(current)
+                                    }
                                     PronunciationBadge(view.attemptStatus(latest), result?.numericPronunciationScore())
                                     TextButton(onClick = { history = true }, enabled = !busy && !recording && current.attempts().isNotEmpty()) {
                                         Text("历史 " + current.attempts().size)
                                     }
                                 }
-                                Text(current.wordText(), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("pronunciation_focus_prompt"))
+                                Text(markedSentence(current.wordText(), marks), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("pronunciation_focus_prompt"))
+                                if (marks.isNotEmpty()) SentenceLegend()
+                                ReadingHint(current.wordText(), listenFirst, playedHere)
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(enabled = !busy && !recording, onClick = {
                                         if (playing) stopPlayback() else playReference(current)
@@ -412,8 +428,7 @@ internal fun ExpressionPronunciationScreen(
                                 PracticeMeaning(current.wordText(), lexicon, !busy && !recording,
                                     supplied = (current.opt("text_zh") as? String)?.takeIf { it.isNotBlank() }
                                         ?: (current.opt("meaning_zh") as? String)?.takeIf { it.isNotBlank() })
-                                Text(if (recent) "刚听过本题示范，本次录音算跟读" else "未听本题示范，本次录音算盲读",
-                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (latest != null) AttemptReviewControls(store, latest, !recording && !busy)
                                 if (latest?.isExpressionDraft() == true) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text("重录成功后替换这条待上传录音", modifier = Modifier.weight(1f),
@@ -492,7 +507,7 @@ internal fun ExpressionPronunciationScreen(
                             TextButton(enabled = !busy, onClick = { playAttempt(attempt) }) { Text("回听") }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text((if (attempt.optBoolean("reference_played")) "跟读" else "盲读") +
+                            Text((if (attempt.actualShadow()) "已播示范" else "未播示范") +
                                 if (attempt.optBoolean("superseded_draft")) " · 已替换，仅本机" else "",
                                 modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                             if (attempt.isExpressionDraft()) TextButton(enabled = !busy, onClick = {
@@ -500,6 +515,9 @@ internal fun ExpressionPronunciationScreen(
                                 deleteDraft = current.wordId() to attempt.getString("attempt_id")
                             }) { Text("删除") }
                         }
+                        AttemptReviewControls(store, attempt, !busy && !recording)
+                        val historyMarks = attempt.sentenceMarks(current.wordText())
+                        if (historyMarks.isNotEmpty()) Text(markedSentence(current.wordText(), historyMarks))
                         ExpressionResult(attempt.optJSONObject("result"))
                         HorizontalDivider()
                     }

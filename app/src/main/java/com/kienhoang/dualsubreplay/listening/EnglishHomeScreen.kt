@@ -209,6 +209,7 @@ internal fun EnglishHomeScreen(
                         Text("发音消消乐", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                         Text("看总览 ›", style = MaterialTheme.typography.labelLarge)
                     }
+                    PracticeVoiceCacheBar(refreshKey = refreshGeneration)
                     SpokenJournalHome(context, store, refreshGeneration)
                 }
             }

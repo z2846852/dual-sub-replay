@@ -23,7 +23,7 @@ import org.json.JSONObject
 
 internal data class ReviewTake(
     val key: PronunciationPromptKey, val text: String, val id: String, val batch: String,
-    val created: String, val shadow: Boolean, val transcript: String, val retest: Boolean,
+    val created: String, val shadow: Boolean, val transcript: String, val retest: Boolean, val plan: String = "",
 ) {
     val token get() = "${key.expression}:$id"
     val group get() = if (batch.isBlank()) token else "${key.expression}:batch:$batch"
@@ -45,7 +45,7 @@ internal fun JSONObject.transferInventory(expression: Boolean): TransferInventor
         }
         ReviewTake(PronunciationPromptKey(expression, entry.wordId()), entry.wordText(),
             a.getString("attempt_id"), batch, a.optString("created_at"), a.optBoolean("reference_played"),
-            a.optString("transcript"), a.optBoolean("retest"))
+            a.optString("transcript"), a.optBoolean("retest"), a.optString("practice_mode"))
     }
     return TransferInventory(takes, sent.isNotEmpty(), awaiting)
 }
@@ -177,7 +177,7 @@ internal fun RecordingReview(
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp)) {
                 Text("上传到私有 English", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp))
                 Text("单词 $words · 短句 / 短语 ${selected.size - words} · 共选 ${selected.size}/${takes.size}")
-                Text("含原声、题目和可选转写，Git 历史可能保留。取消勾选只影响本次，续传按整批选择。",
+                Text("含原声、题目、示范播放情况和可选转写，Git 历史可能保留。取消勾选只影响本次，续传按整批选择。",
                     style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { excluded = emptySet() }) { Text("全选") }
@@ -197,7 +197,8 @@ internal fun RecordingReview(
                                 Checkbox(checked, onCheckedChange = null)
                                 Column(Modifier.padding(8.dp)) {
                                     Text("${take.key.label}  ${take.text}", style = MaterialTheme.typography.bodyMedium)
-                                    Text(listOfNotNull(if (take.shadow) "跟读" else "盲读",
+                                    Text(listOfNotNull(if (take.shadow) "跟读" else "朗读",
+                                        "跟读未播放".takeIf { take.plan == "shadow" && !take.shadow },
                                         "复测".takeIf { take.retest }, take.id.take(6),
                                         "整批续传 ${take.batch.take(6)}".takeIf { take.batch.isNotBlank() }
                                     ).joinToString(" · "), style = MaterialTheme.typography.labelSmall)

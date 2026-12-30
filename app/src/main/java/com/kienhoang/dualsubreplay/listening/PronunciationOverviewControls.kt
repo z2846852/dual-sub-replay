@@ -151,6 +151,22 @@ internal fun OverviewPracticeSheet(state: PronunciationOverviewState, onResultsC
             ChoiceLine("怎么读", OverviewVoice.entries.map { it.name to it.label }, state.voice.name,
                 "pronunciation_voice_") { state.changeVoice(OverviewVoice.valueOf(it)) }
             OverviewCheck("录完自动下一题", state.advanceAfterSave, "pronunciation_advance_after_save") { state.changeAdvance(it) }
+            ChoiceLine("按上次录音筛选", listOf("" to "不限", "朗读" to "朗读", "跟读" to "跟读"),
+                state.modeFilter, "recording_filter_") { state.modeFilter = it; onResultsChanged() }
+            var causes by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { causes = true }) {
+                    Text("读错原因 · " + state.causeFilter.ifBlank { "不限" })
+                    Icon(Icons.Filled.ArrowDropDown, "筛选读错原因")
+                }
+                DropdownMenu(expanded = causes, onDismissRequest = { causes = false }) {
+                    for (label in listOf("") + ReadingCause.entries.filter { it != ReadingCause.CLEAR }.map { it.label }) {
+                        DropdownMenuItem(text = { Text(label.ifBlank { "不限" }) }, onClick = {
+                            causes = false; state.causeFilter = label; onResultsChanged()
+                        })
+                    }
+                }
+            }
             Text("只从总览当前显示的题目里出题。改这里不会改动录音、评分或题目状态。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = onDismiss, modifier = Modifier.align(Alignment.End).testTag("pronunciation_practice_options_done")) { Text("完成") }

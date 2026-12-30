@@ -53,7 +53,12 @@ internal class ListeningNaturalVoice(context: Context) {
             .digest(text.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) } + ".mp3"
 
-    suspend fun cachedOrDownload(text: String): File? = cachedOrDownloadWithReason(text) {}
+    suspend fun cachedOrDownload(text: String): File? {
+        // A prefetch may hold the network mutex for seconds. A cached demonstration needs no lock.
+        val file = withContext(Dispatchers.IO) { cached(text) } ?: cachedOrDownloadWithReason(text) {}
+        if (file != null) PronunciationVoiceCache.available(text)
+        return file
+    }
 
     suspend fun cachedOrDownloadWithReason(text: String, onFailureReason: (String) -> Unit): File? = downloadLock.withLock {
         withContext(Dispatchers.IO) {

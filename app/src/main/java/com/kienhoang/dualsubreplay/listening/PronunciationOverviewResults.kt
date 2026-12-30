@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -100,7 +101,11 @@ internal fun OverviewResultLine(line: OverviewLine, layout: PronunciationOvervie
                 row.stage in setOf("green", "yellow", "red", "assisted") -> stageColor("heard")
                 else -> stageColor(row.stage)
             }
-            val fill = if (isGrid) base else lerp(c.surface, base, .22f)
+            val fill = when {
+                row.marks.isNotBlank() -> lerp(c.surface, base, .09f)
+                isGrid -> base
+                else -> lerp(c.surface, base, .22f)
+            }
             val ink = scoreInk(fill)
             val span = if (isGrid) row.gridSpan(columns) else 1
             val cell = Modifier.weight(span.toFloat())
@@ -117,18 +122,21 @@ internal fun OverviewResultLine(line: OverviewLine, layout: PronunciationOvervie
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(row.key.label, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
                             row.score?.let {
-                                Text("${it}分", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                                Surface(color = base, contentColor = scoreInk(base), shape = RoundedCornerShape(6.dp)) {
+                                    Text("${it}分", Modifier.padding(horizontal = 3.dp), fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
-                        Text(row.text, style = MaterialTheme.typography.bodySmall,
+                        Text(markedSentence(row.text, row.marks, fill.luminance() > .45f), style = MaterialTheme.typography.bodySmall,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            fontWeight = FontWeight.SemiBold, maxLines = if (row.marks.isNotEmpty()) 6 else 2, overflow = TextOverflow.Ellipsis)
                         val state = when (row.stage) {
                             "pending" -> "待查评分"
                             "new" -> "未录"
                             else -> pronunciationStageLabel(row.stage)
                         }
-                        Text(listOf(row.membership, if (row.retest) "复测" else "", state)
+                        Text(listOf(row.membership, row.recordedMode, if (row.retest) "复测" else "", state)
                             .filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
@@ -140,9 +148,11 @@ internal fun OverviewResultLine(line: OverviewLine, layout: PronunciationOvervie
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center, fontWeight = FontWeight.Bold)
                         }
                         Column(Modifier.weight(1f)) {
-                            Text(row.text, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                                maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
-                            if (row.membership.isNotBlank()) Text(row.membership, style = MaterialTheme.typography.labelSmall)
+                            Text(markedSentence(row.text, row.marks, fill.luminance() > .45f), style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                                maxLines = if (compact) 1 else if (row.key.expression) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+                            val meta = listOf(row.membership, row.recordedMode, row.cause)
+                                .filter { it.isNotBlank() }.joinToString(" · ")
+                            if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.labelSmall)
                         }
                         OverviewStatus(row, Modifier.widthIn(max = 110.dp))
                     }

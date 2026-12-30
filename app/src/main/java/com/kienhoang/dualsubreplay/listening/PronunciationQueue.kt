@@ -26,6 +26,7 @@ internal data class PronunciationOverviewRow(
     val key: PronunciationPromptKey, val text: String, val stage: String,
     val score: Int?, val membership: String = "", val hasRecording: Boolean = false,
     val retest: Boolean = false, val needsScoreCheck: Boolean = stage == "pending",
+    val marks: String = "", val recordedMode: String = "", val cause: String = "",
 ) {
     val unrecorded: Boolean get() = !hasRecording
     private val stateLabel: String get() = if (stage == "pending") "待查评分" else pronunciationStageLabel(stage)
@@ -75,6 +76,9 @@ internal fun JSONObject.pronunciationOverviewRows(expression: Boolean): List<Pro
             PronunciationPromptKey(expression, entry.wordId()), entry.wordText(), stage,
             result?.numericPronunciationScore()?.takeIf { stage in judgedStages },
             when { entry.completed() -> COMPLETED; entry.deferred() -> DEFERRED; else -> "" },
+            marks = if (expression) attempt?.sentenceMarks(entry.wordText()).orEmpty() else "",
+            recordedMode = attempt?.reviewModeLabel().orEmpty(),
+            cause = attempt?.effectiveCause()?.takeUnless { it == ReadingCause.CLEAR }?.label.orEmpty(),
             hasRecording = attempts.isNotEmpty(), retest = attempt?.optBoolean("retest") == true,
             needsScoreCheck = attempt != null && !attempt.withheld() && attempt.optString("batch_id") in uploaded &&
                 entry.needsPronunciationScorePull(attempt, expression),

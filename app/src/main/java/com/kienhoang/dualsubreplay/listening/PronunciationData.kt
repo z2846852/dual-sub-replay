@@ -192,6 +192,8 @@ internal fun pronunciationAttemptStatus(attempt: JSONObject?, uploaded: (String)
     attempt ?: return "new"
     if (attempt.withheld()) return "local"
     val result = attempt.optJSONObject("result")?.optString("status").orEmpty()
+    if (result in setOf("green", "assisted") && attempt.has("user_shadow"))
+        return if (attempt.reviewShadow()) "assisted" else "green"
     if (result.isNotBlank()) return result
     val batch = attempt.optString("batch_id")
     return if (batch.isNotBlank() && uploaded(batch)) "pending" else "recorded"
@@ -338,7 +340,7 @@ internal class PronunciationStore private constructor(
         return additions.size
     }
 
-    @Synchronized fun addAttempt(id: Int, transcript: String, referencePlayed: Boolean, wav: ByteArray, retest: Boolean) {
+    @Synchronized fun addAttempt(id: Int, transcript: String, referencePlayed: Boolean, wav: ByteArray, retest: Boolean, plannedShadow: Boolean? = null, recentReference: Boolean = referencePlayed) {
         require(validPronunciationWav(wav, recordSeconds)) { "没有有效录音" }
         val word = state.words().firstOrNull { it.wordId() == id } ?: error("词条不存在")
         require(word.completed() == retest) { "此词状态已变化，请重新选择" }
@@ -382,6 +384,10 @@ internal class PronunciationStore private constructor(
                     .put(JSONObject().put("attempt_id", attemptId)
                         .put("transcript", transcript.trim().take(500))
                         .put("reference_played", referencePlayed)
+                        .also { a ->
+                            if (plannedShadow != null) a.put("practice_mode", if (plannedShadow) "shadow" else "solo")
+                                .put("recent_reference", recentReference)
+                        }
                         .put("retest", retest)
                         .put("audio_sha256", wav.sha256())
                         .put("created_at", Instant.now().toString()))
@@ -392,6 +398,23 @@ internal class PronunciationStore private constructor(
         }
         // State is already durable; a failed re-record cannot delete the previous draft.
         replaced.forEach { oldId -> runCatching { AtomicFile(audioFile(oldId)).delete() } }
+    }
+
+    // User labels live alongside immutable evidence. Pulling a grade never clears them.
+    @Synchronized fun setReviewChoices(id: String, shadow: Boolean?, cause: ReadingCause?) = change { root ->
+        val a = root.allAttempts().single { it.second.getString("attempt_id") == id }.second
+        if (shadow == null) a.remove("user_shadow") else a.put("user_shadow", shadow)
+        if (cause == null) a.remove("user_cause") else a.put("user_cause", cause.name)
+        Unit
+    }
+
+    @Synchronized fun importReadingDetails(input: JSONObject, hashes: Map<String, String>): Int {
+        var changes = 0
+        changeIf { root ->
+            changes = root.applyReadingSupplements(input, hashes)
+            changes > 0
+        }
+        return changes
     }
 
     @Synchronized fun deleteExpressionDraft(attemptId: String): Boolean {
@@ -569,6 +592,10 @@ internal class PronunciationStore private constructor(
                             existing.put("heard_text", heardText)
                             changed = true
                         }
+                    }
+                    item.optJSONObject("review_detail")?.let { detail ->
+                        if (existing?.optString("status") == effectiveStatus &&
+                            attempt.applyReadingDetail(word.wordText(), detail)) changed = true
                     }
                     val previous = parsePronunciationHeard(existing?.optJSONObject("heard"))
                     if (heard != null && existing != null && (previous == null ||
@@ -837,6 +864,8 @@ internal class PronunciationCloud internal constructor(
             val names = listOf("attempt_id", "transcript", "reference_played", "created_at", "chunk", "audio") + identityFields
             val checked = if (legacy && !a.has("audio_sha256")) names else names + listOf("audio_sha256", "chunk_sha256", "retest")
             check(checked.all { a.get(it) == b.get(it) }) { "远端清单与本地不符" }
+            if (b.has("practice_mode")) check(a.opt("practice_mode") == b.opt("practice_mode") &&
+                a.opt("recent_reference") == b.opt("recent_reference")) { "远端练习方式不一致" }
             if (expressionMode) check(a.optJSONArray("target_word_ids")?.toString() == b.optJSONArray("target_word_ids")?.toString()) {
                 "远端清单目标词与本地不符"
             }
@@ -916,6 +945,8 @@ internal class PronunciationCloud internal constructor(
                 val audioName = attemptId + ".wav"
                 val entry = store.identity(word)
                 if (store.expressionMode) entry.put("target_word_ids", word.optJSONArray("target_word_ids") ?: JSONArray())
+                if (attempt.has("practice_mode")) entry.put("practice_mode", attempt.getString("practice_mode"))
+                    .put("recent_reference", attempt.optBoolean("recent_reference"))
                 entries.put(entry.put("attempt_id", attemptId)
                     .put("transcript", attempt.optString("transcript"))
                     .put("reference_played", attempt.optBoolean("reference_played"))
@@ -1064,6 +1095,24 @@ internal class PronunciationCloud internal constructor(
                 }
             }
             currentCoroutineContext().ensureActive()
+            // Optional supplementary annotations cover already downloaded grades without touching
+            // their original scores. Read only matching WAVs, and skip details already present.
+            var supplements = 0
+            if (requestedBatchId == null) try {
+                val details = readJson(token, store.remoteRoot + "/review-details-v1.json")
+                if (details != null) {
+                    val wanted = details.getJSONArray("items").rows().mapTo(hashSetOf()) { it.getString("attempt_id") }
+                    val hashes = store.snapshot().allAttempts().mapNotNull { (_, a) ->
+                        val id = a.getString("attempt_id")
+                        if (id !in wanted || a.validReview()?.has("review_detail") != false) return@mapNotNull null
+                        currentCoroutineContext().ensureActive()
+                        runCatching { id to store.readAudio(a).sha256() }.getOrNull()
+                    }.toMap()
+                    currentCoroutineContext().ensureActive()
+                    if (hashes.isNotEmpty()) supplements = store.importReadingDetails(details, hashes)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failed.add("逐词标注暂不可用，已保留评分") }
             // Count recordings with no local result separately from old evidence that may be supplemented.
             // A successful GET/404 is not proof that somebody has (or hasn't) analysed other recordings.
             val scopedIds = requestedBatchId?.let { setOf(it) } ?: uploadedIds.toSet()
@@ -1077,6 +1126,7 @@ internal class PronunciationCloud internal constructor(
                     withdrawn > 0 -> append("已收到分析撤回通知。")
                     found > 0 -> append("已检查，没有新增评分或听辨补充。")
                 }
+                if (supplements > 0) append("\n已补充 ").append(supplements).append(" 条原因或逐词标注。")
                 if (notPublished > 0) append("已检查的 ").append(notPublished).append(" 批录音未读到评分文件，稍后再查。")
                 if (withdrawn > 0) append("\n已撤回 ").append(withdrawn).append(" 条原分析；录音与编号保留。")
                 if (missingLocal > 0) append("\n").append(missingLocal).append(" 条已传录音本机还没有结果。")
