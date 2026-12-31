@@ -2,7 +2,6 @@ package com.kienhoang.dualsubreplay.listening
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kienhoang.dualsubreplay.data.EnglishIpa
-import com.kienhoang.dualsubreplay.data.LearnerData
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -20,8 +19,7 @@ class LocalPhoneDeviceTest {
         val audio = assets.open("zipa-test.wav").use { it.readBytes() }
         val tokens = ZipaPack.recognize(pack, audio)
         assertTrue("non-empty IPA from real JNI inference", broadPhones(tokens.joinToString("")).length >= 5)
-        LearnerData.useAssets(inst.targetContext.assets)
-        assertTrue(EnglishIpa.awaitReady())
+        assertTrue("IPA available via application startup", EnglishIpa.awaitReady())
         val text = "I have another question about the price."
         val report = phoneReport(text, tokens, EnglishIpa::of)
         assertEquals(7, report.getString("marks").length)
