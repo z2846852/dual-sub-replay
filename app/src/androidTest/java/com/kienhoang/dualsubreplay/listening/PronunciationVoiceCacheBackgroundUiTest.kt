@@ -46,6 +46,10 @@ class PronunciationVoiceCacheBackgroundUiTest {
     private fun notice() = manager.activeNotifications.singleOrNull {
         it.id == PronunciationVoiceCacheDownloadService.NOTICE
     }?.notification
+    private fun resultNotice() = manager.activeNotifications.singleOrNull {
+        it.id == PronunciationVoiceCacheDownloadService.RESULT_NOTICE
+    }?.notification
+
     private fun waitFor(message: String, predicate: () -> Boolean) {
         val deadline = SystemClock.uptimeMillis() + 15_000
         while (SystemClock.uptimeMillis() < deadline) {
@@ -62,6 +66,7 @@ class PronunciationVoiceCacheBackgroundUiTest {
             ctx.packageName, Manifest.permission.POST_NOTIFICATIONS,
         )
         manager.cancel(PronunciationVoiceCacheDownloadService.NOTICE)
+        manager.cancel(PronunciationVoiceCacheDownloadService.RESULT_NOTICE)
     }
 
     @After fun cleanup() {
@@ -70,6 +75,7 @@ class PronunciationVoiceCacheBackgroundUiTest {
             waitFor("Test task must stop") { !PronunciationVoiceCache.state.value.running }
         }
         manager.cancel(PronunciationVoiceCacheDownloadService.NOTICE)
+        manager.cancel(PronunciationVoiceCacheDownloadService.RESULT_NOTICE)
         PronunciationVoiceCache.installTestBackend(null)
     }
 
@@ -100,8 +106,9 @@ class PronunciationVoiceCacheBackgroundUiTest {
         pause.actionIntent.send()
         waitFor("notification action must actually stop the job and leave a result notification") {
             !PronunciationVoiceCache.state.value.running &&
-                notice()?.let { it.flags and Notification.FLAG_ONGOING_EVENT == 0 } == true
+                notice() == null && resultNotice()?.let { it.flags and Notification.FLAG_ONGOING_EVENT == 0 } == true
         }
+        assertTrue(resultNotice()!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("暂停"))
         assertTrue(fixture.cached("cache-fixture-word"))
         assertFalse(fixture.cached("cache fixture phrase"))
         assertEquals(1, PronunciationVoiceCache.state.value.done)
@@ -131,7 +138,7 @@ class PronunciationVoiceCacheBackgroundUiTest {
         gate.complete(Unit)
         waitFor("new requests, saves and final notification after Home") {
             val result = PronunciationVoiceCache.state.value
-            val detail = notice()?.extras?.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+            val detail = resultNotice()?.extras?.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
             !result.running && result.done == 2 && result.run.backgroundCount == 2 &&
                 detail.contains("后台累计 +2") && detail.contains("成功 " + voiceTime(result.run.lastSuccess))
         }
@@ -169,10 +176,10 @@ class PronunciationVoiceCacheBackgroundUiTest {
         waitFor("actual completion, not a mere progress label") {
             !PronunciationVoiceCache.state.value.running &&
                 PronunciationVoiceCache.state.value.done == 2 &&
-                notice()?.let { it.flags and Notification.FLAG_ONGOING_EVENT == 0 } == true
+                notice() == null && resultNotice()?.let { it.flags and Notification.FLAG_ONGOING_EVENT == 0 } == true
         }
         assertEquals(listOf("cache fixture phrase"), fixture.requests.toList())
-        assertTrue(notice()!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("2/2"))
+        assertTrue(resultNotice()!!.extras.getCharSequence(Notification.EXTRA_TEXT).toString().contains("2/2"))
         assertTrue(PronunciationVoiceCache.state.value.message.contains("全部"))
         compose.onNodeWithTag("pronunciation_voice_cache").assertIsDisplayed()
     }

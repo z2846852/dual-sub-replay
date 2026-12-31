@@ -86,6 +86,7 @@ internal class PronunciationVoiceCacheDownloadService : Service() {
         if (task?.isActive == true) return START_NOT_STICKY
         finished = false
         stopMessage = "已暂停，保留已缓存语音"
+        manager.cancel(RESULT_NOTICE)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Google 语音缓存", NotificationManager.IMPORTANCE_LOW)
                 .apply { description = "单词与短句示范音的后台缓存进度和结果" },
@@ -172,7 +173,7 @@ internal class PronunciationVoiceCacheDownloadService : Service() {
     private fun notify(s: VoiceInventory, running: Boolean) {
         // On Android 13+ a denied notification permission hides the notification, but
         // the user-started foreground task is still allowed. Keep the page state usable.
-        runCatching { manager.notify(NOTICE, notification(s, running)) }
+        runCatching { manager.notify(if (running) NOTICE else RESULT_NOTICE, notification(s, running)) }
     }
 
     private fun end(message: String, showResult: Boolean) {
@@ -208,6 +209,9 @@ internal class PronunciationVoiceCacheDownloadService : Service() {
     companion object {
         internal const val CHANNEL = "replay_pronunciation_voice_cache"
         internal const val NOTICE = 36111
+        // Foreground teardown can remove NOTICE asynchronously. A late removal must
+        // never erase the final result or leave it with the ongoing flag.
+        internal const val RESULT_NOTICE = 36114
         private const val START = "replay.pronunciation.CACHE_START"
         private const val PAUSE = "replay.pronunciation.CACHE_PAUSE"
 
