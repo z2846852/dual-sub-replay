@@ -60,7 +60,11 @@ internal class ListeningNaturalVoice(context: Context) {
         return file
     }
 
-    suspend fun cachedOrDownloadWithReason(text: String, onFailureReason: (String) -> Unit): File? = downloadLock.withLock {
+    suspend fun cachedOrDownloadWithReason(
+        text: String,
+        onRequest: () -> Unit = {},
+        onFailureReason: (String) -> Unit,
+    ): File? = downloadLock.withLock {
         withContext(Dispatchers.IO) {
         fun fail(reason: String): File? { onFailureReason(reason); return null }
         if (text.isBlank() || text.length > MAX_GOOGLE_SPEECH_CHARS) return@withContext fail("片段为空或超过长度限制")
@@ -75,6 +79,7 @@ internal class ListeningNaturalVoice(context: Context) {
         if (folder.usableSpace < 128L * 1024 * 1024) return@withContext fail("本机可用空间不足 128 MB")
         val temp = File(folder, target.nameWithoutExtension + ".part")
         val ok = try {
+            onRequest()
             google.recordWithReason(text, "en", temp, onFailureReason)
         } catch (cancelled: CancellationException) {
             temp.delete()

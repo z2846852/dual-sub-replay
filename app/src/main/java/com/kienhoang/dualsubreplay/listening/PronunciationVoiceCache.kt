@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
+import com.kienhoang.dualsubreplay.translation.GoogleSpeechHealth
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -22,10 +24,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+internal enum class VoicePhase(val label: String) {
+    IDLE(""), QUEUED("本机排队"), WAIT("本机间隔"), FETCH("请求示范音"),
+}
+
 internal data class VoiceInventory(
     val words: Set<String> = emptySet(), val phrases: Set<String> = emptySet(),
     val ready: Set<String> = emptySet(), val failed: Int = 0,
     val running: Boolean = false, val scanning: Boolean = false, val message: String = "",
+    val run: VoiceRun = VoiceRun(),
+    val phase: VoicePhase = VoicePhase.IDLE,
+    val lastFetchMs: Long? = null, val perMinute: Long? = null,
 ) {
     val all = words + phrases
     val done = all.count { it in ready }
@@ -50,7 +59,7 @@ internal interface PracticeVoiceBackend {
     suspend fun download(text: String, onFailure: (String) -> Unit): Boolean
 }
 
-private class LocalPracticeVoiceBackend(private val app: Context) : PracticeVoiceBackend {
+private class LocalPracticeVoiceBackend(private val app: Context, val onRequest: () -> Unit) : PracticeVoiceBackend {
     private val voice = ListeningNaturalVoice(app)
     override fun prompts(): Pair<Set<String>, Set<String>> {
         fun texts(store: PronunciationStore) = store.snapshot().words().map { it.wordText() }
@@ -59,7 +68,7 @@ private class LocalPracticeVoiceBackend(private val app: Context) : PracticeVoic
     }
     override fun cached(text: String) = voice.cached(text) != null
     override suspend fun download(text: String, onFailure: (String) -> Unit) =
-        voice.cachedOrDownloadWithReason(text, onFailure) != null
+        voice.cachedOrDownloadWithReason(text, onRequest, onFailure) != null
 }
 
 /** Opening the page only scans disk. Only an explicit user action starts the foreground
@@ -72,14 +81,33 @@ internal object PronunciationVoiceCache {
     private var scanGeneration = 0L
     @Volatile private var testBackend: PracticeVoiceBackend? = null
 
-    private fun backend(app: Context) = testBackend ?: LocalPracticeVoiceBackend(app)
+    private fun backend(app: Context, onRequest: () -> Unit = {}) =
+        testBackend ?: LocalPracticeVoiceBackend(app, onRequest)
+
+    internal fun backgrounded() = progress.update { s ->
+        s.copy(run = s.run.copy(backgroundAt = System.currentTimeMillis()))
+    }
+
+    internal fun missedUpdates(seconds: Long) = progress.update { s ->
+        s.copy(run = s.run.copy(longestSilence = maxOf(seconds, s.run.longestSilence)))
+    }
+
+    private fun phase(value: VoicePhase) = progress.update { s ->
+        val now = SystemClock.elapsedRealtime()
+        s.copy(phase = value, run = s.run.copy(lastStepTick = now,
+            lastRequest = if (value == VoicePhase.FETCH) System.currentTimeMillis() else s.run.lastRequest))
+    }
 
     fun available(text: String) = progress.update { s ->
-        when {
-            text !in s.all || text in s.ready -> s
-            s.missing == 1 -> s.copy(ready = s.ready + text, failed = 0, message = "")
-            else -> s.copy(ready = s.ready + text)
-        }
+        if (text !in s.all || text in s.ready) return@update s
+        val tick = SystemClock.elapsedRealtime()
+        val history = if (!s.running) s.run else s.run.copy(
+            lastSuccess = System.currentTimeMillis(), lastSuccessTick = tick, lastStepTick = tick,
+            backgroundCount = s.run.backgroundCount + if (VoiceVisibility.background.value) 1 else 0,
+        )
+        s.copy(ready = s.ready + text, run = history,
+            failed = if (s.missing == 1) 0 else s.failed,
+            message = if (s.missing == 1) "" else s.message)
     }
 
     /** A scan can be superseded by the user's download tap; it must not undo its state. */
@@ -95,10 +123,15 @@ internal object PronunciationVoiceCache {
         scanJob = scanScope.launch {
             try {
                 val (words, phrases, ready) = inventory(backend(app))
+                val interrupted = VoiceCachePacing.interrupted(app)
                 publishScan(generation) { previous ->
-                    VoiceInventory(words, phrases, ready,
+                    previous.copy(words = words, phrases = phrases, ready = ready, scanning = false,
                         failed = if (ready.size == (words + phrases).size) 0 else previous.failed,
-                        message = if (ready.size == (words + phrases).size) "" else previous.message)
+                        message = when {
+                            ready.size == (words + phrases).size -> ""
+                            interrupted -> "上次后台缓存意外中断，原因未知，点击继续缓存"
+                            else -> previous.message
+                        })
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -114,12 +147,14 @@ internal object PronunciationVoiceCache {
         if (progress.value.running) return false
         ++scanGeneration
         scanJob?.cancel()
-        progress.update { it.copy(running = true, scanning = true, failed = 0, message = "") }
+        val run = VoiceRun(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        progress.update { it.copy(running = true, scanning = true, failed = 0, message = "",
+            run = run, lastFetchMs = null, perMinute = null) }
         return true
     }
 
     internal fun finishDownload(message: String) {
-        progress.update { it.copy(running = false, scanning = false, message = message) }
+        progress.update { it.copy(running = false, scanning = false, message = message, phase = VoicePhase.IDLE) }
     }
 
     private suspend fun inventory(backend: PracticeVoiceBackend): Triple<Set<String>, Set<String>, Set<String>> {
@@ -134,12 +169,18 @@ internal object PronunciationVoiceCache {
     /** Single owner: the Service's structured coroutine. Cache misses remain throttled,
      * already-written files survive pause/timeout, and page changes never own this job. */
     internal suspend fun download(context: Context): String = withContext(Dispatchers.IO) {
-        val source = backend(context.applicationContext)
+        var startedAt: Long? = null
+        val source = backend(context.applicationContext) {
+            startedAt = SystemClock.elapsedRealtime()
+            phase(VoicePhase.FETCH)
+        }
         val (words, phrases, ready) = inventory(source)
         currentCoroutineContext().ensureActive()
-        progress.value = VoiceInventory(words, phrases, ready, running = true)
+        progress.update { VoiceInventory(words, phrases, ready, running = true, run = it.run) }
         var streak = 0
-        var attempted = false
+        val pacing = VoiceCachePacing.get(context)
+        val recent = ArrayDeque<Long>()
+        val health = GoogleSpeechHealth.Shared
         for (text in progress.value.queue()) {
             currentCoroutineContext().ensureActive()
             if (source.cached(text)) { available(text); continue }
@@ -147,11 +188,28 @@ internal object PronunciationVoiceCache {
                 progress.update { it.copy(failed = it.failed + 1, message = "有题目超出 Google 长度限制") }
                 continue
             }
-            if (attempted) delay(2_000)
-            attempted = true
+            if (health.isResting()) break
             var reason = ""
-            val saved = source.download(text) { reason = it }
+            startedAt = null
+            phase(VoicePhase.QUEUED)
+            val saved = pacing.next(onWait = {
+                phase(VoicePhase.WAIT)
+            }) {
+                phase(VoicePhase.QUEUED)
+                if (source === testBackend) phase(VoicePhase.FETCH)
+                source.download(text) { reason = it }
+            }
             currentCoroutineContext().ensureActive()
+            val end = SystemClock.elapsedRealtime()
+            startedAt?.let { start ->
+                if (saved) {
+                    recent.addLast(end)
+                    if (recent.size > 11) recent.removeFirst()
+                }
+                val elapsed = if (recent.size > 1) recent.last() - recent.first() else 0L
+                progress.update { it.copy(lastFetchMs = end - start,
+                    perMinute = if (elapsed > 0) 60_000L * (recent.size - 1) / elapsed else null) }
+            }
             if (saved) {
                 available(text)
                 streak = 0
@@ -159,7 +217,7 @@ internal object PronunciationVoiceCache {
                 streak++
                 progress.update { it.copy(failed = it.failed + 1,
                     message = reason.ifBlank { "Google 语音暂不可用" }) }
-                if (streak >= 2 || reason.contains("HTTP 429") || reason.contains("可用空间不足")) break
+                if (streak >= 2 || health.isResting() || reason.contains("可用空间不足")) break
             }
         }
         // Recheck real files; on-demand playback can complete a request meanwhile.
@@ -171,6 +229,10 @@ internal object PronunciationVoiceCache {
         when {
             s.all.isEmpty() -> "暂无题目"
             s.missing == 0 -> "全部语音已缓存"
+            health.isResting() -> {
+                val pause = health.activePause()
+                pause?.let { it.explanation() + "至 " + voiceTime(it.untilMs) } ?: s.message
+            }
             else -> "还有 ${s.missing} 条未缓存，已保存的语音不受影响" +
                 s.message.takeIf { it.isNotBlank() }?.let { "；$it" }.orEmpty()
         }
@@ -199,6 +261,18 @@ internal fun PracticeVoiceCacheBar(compact: Boolean = false, refreshKey: Int = 0
     }
     val s by PronunciationVoiceCache.state.collectAsState()
     LaunchedEffect(context, refreshKey) { PronunciationVoiceCache.refresh(context) }
+    val pacing = remember(context) { VoiceCachePacing.get(context) }
+    val gap by pacing.interval.collectAsState()
+    val pause by GoogleSpeechHealth.Shared.cooldown.collectAsState()
+    var tick by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var remaining by remember(pause) { mutableLongStateOf(pause?.remainingSeconds(System.currentTimeMillis()) ?: 0L) }
+    LaunchedEffect(pause, s.running) {
+        while (s.running || remaining > 0) {
+            tick = SystemClock.elapsedRealtime()
+            remaining = pause?.remainingSeconds(System.currentTimeMillis()) ?: 0L
+            delay(1000)
+        }
+    }
     val total = s.all.size
     val title = when {
         s.scanning -> "Google 语音 · 检查本机…"
@@ -224,11 +298,13 @@ internal fun PracticeVoiceCacheBar(compact: Boolean = false, refreshKey: Int = 0
                     notificationAllowed = true
                     PronunciationVoiceCacheDownloadService.start(context)
                 }
-            }, modifier = Modifier.testTag("pronunciation_cache_refresh")) {
+            }, enabled = s.running || remaining == 0L || (total > 0 && s.missing == 0),
+                modifier = Modifier.testTag("pronunciation_cache_refresh")) {
                 Text(when {
                     s.running -> "暂停"
+                    remaining > 0L && s.missing > 0 -> "${remaining} 秒"
                     s.failed > 0 -> "重试缺失"
-                    s.message.startsWith("已暂停") -> "继续缓存"
+                    s.message.startsWith("已暂停") || s.message.contains("意外中断") -> "继续缓存"
                     total > 0 && s.missing == 0 -> "刷新"
                     else -> "后台缓存"
                 })
@@ -236,13 +312,30 @@ internal fun PracticeVoiceCacheBar(compact: Boolean = false, refreshKey: Int = 0
         }
         if (s.scanning) LinearProgressIndicator(Modifier.fillMaxWidth())
         else LinearProgressIndicator(progress = { s.fraction }, modifier = Modifier.fillMaxWidth())
-        if (s.running) Text(
-            if (notificationAllowed) "后台缓存中 · 可离开页面，在通知栏查看进度"
-            else "后台缓存中 · 未开启通知权限，请在系统设置中允许通知",
-            style = MaterialTheme.typography.labelSmall,
-        )
-        if (s.message.isNotBlank()) Text(s.message, style = MaterialTheme.typography.labelSmall)
-        else if (!compact && !s.running && s.missing > 0)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            VoiceGapControl(gap) { VoiceCachePacing.save(context, it) }
+            val summary = listOfNotNull(
+                s.phase.label.takeIf { s.running && it.isNotEmpty() },
+                s.lastFetchMs?.let { "上次处理 ${it}ms" },
+                s.perMinute?.let { "约 $it 条/分" },
+            ).joinToString(" · ")
+            if (summary.isNotBlank()) Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+        }
+        val warning = when {
+            remaining > 0 && s.missing > 0 -> pause?.explanation()
+            s.running && s.run.stalled(tick, s.phase, gap) ->
+                "进度停滞 · ${s.run.idleSeconds(tick)} 秒未新增，展开通知查看状态"
+            else -> null
+        }
+        if (warning != null) Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+        else if (s.message.isNotBlank()) Text(s.message, style = MaterialTheme.typography.labelSmall)
+        if (s.run.backgroundAt > 0 || s.run.longestSilence > 0) {
+            Text("后台累计 +${s.run.backgroundCount} · 最近成功 ${voiceTime(s.run.lastSuccess)}" +
+                if (s.run.longestSilence > 0) " · 更新曾中断 ${s.run.longestSilence} 秒" else "",
+                style = MaterialTheme.typography.labelSmall)
+        }
+        if (s.running && !notificationAllowed) Text("通知权限未开启，无法在通知栏查看进度", style = MaterialTheme.typography.labelSmall)
+        else if (!compact && !s.running && s.missing > 0 && s.message.isBlank() && warning == null)
             Text("仅向 Google 发送缺少示范音的题目文字", style = MaterialTheme.typography.labelSmall)
     }
 }

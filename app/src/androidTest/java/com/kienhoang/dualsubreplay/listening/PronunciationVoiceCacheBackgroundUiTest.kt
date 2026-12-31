@@ -13,6 +13,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -29,13 +30,14 @@ class PronunciationVoiceCacheBackgroundUiTest {
     private val ctx get() = inst.targetContext
     private val manager get() = ctx.getSystemService(NotificationManager::class.java)
 
-    private class Fixture(initial: Set<String> = emptySet(), val blockLast: Boolean = false) : PracticeVoiceBackend {
+    private class Fixture(initial: Set<String> = emptySet(), val blockLast: Boolean = false, val gate: CompletableDeferred<Unit>? = null) : PracticeVoiceBackend {
         private val ready = ConcurrentHashMap.newKeySet<String>().also { it.addAll(initial) }
         val requests = CopyOnWriteArrayList<String>()
         override fun prompts() = linkedSetOf("cache-fixture-word") to linkedSetOf("cache fixture phrase")
         override fun cached(text: String) = text in ready
         override suspend fun download(text: String, onFailure: (String) -> Unit): Boolean {
             requests.add(text)
+            gate?.await()
             if (blockLast && text.contains("phrase")) awaitCancellation()
             ready.add(text)
             return true
@@ -104,6 +106,59 @@ class PronunciationVoiceCacheBackgroundUiTest {
         assertFalse(fixture.cached("cache fixture phrase"))
         assertEquals(1, PronunciationVoiceCache.state.value.done)
         assertTrue(PronunciationVoiceCache.state.value.message.contains("暂停"))
+    }
+
+    @Test fun homeKeyThenNewFilesAndTimestampedNotification() {
+        val gate = CompletableDeferred<Unit>()
+        val fixture = Fixture(gate = gate)
+        PronunciationVoiceCache.installTestBackend(fixture)
+        compose.setContent { MaterialTheme { PracticeVoiceCacheBar() } }
+        compose.onNodeWithTag("pronunciation_cache_refresh").performClick()
+        waitFor("request started in the foreground") {
+            !VoiceVisibility.background.value && fixture.requests.size == 1
+        }
+        ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME"))
+            .use { it.readBytes() }
+        waitFor("notification acknowledges actual background transition") {
+            VoiceVisibility.background.value && notice()?.extras?.getCharSequence(Notification.EXTRA_TITLE)
+                ?.toString()?.contains("后台") == true
+        }
+        val firstTitle = notice()!!.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        waitFor("timestamp advances even without progress") {
+            notice()?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.let { it != firstTitle } == true
+        }
+        assertEquals(0, PronunciationVoiceCache.state.value.done)
+        gate.complete(Unit)
+        waitFor("new requests, saves and final notification after Home") {
+            val result = PronunciationVoiceCache.state.value
+            val detail = notice()?.extras?.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+            !result.running && result.done == 2 && result.run.backgroundCount == 2 &&
+                detail.contains("后台累计 +2") && detail.contains("成功 " + voiceTime(result.run.lastSuccess))
+        }
+        assertEquals(2, fixture.requests.size)
+    }
+
+    @Test fun speedDialogChangesRunningQueueAndSavesSetting() {
+        val fixture = Fixture()
+        val original = VoiceCachePacing.get(ctx).interval.value
+        try {
+            VoiceCachePacing.save(ctx, 60_000)
+            PronunciationVoiceCache.installTestBackend(fixture)
+            compose.setContent { MaterialTheme { PracticeVoiceCacheBar() } }
+            compose.onNodeWithTag("pronunciation_cache_refresh").performClick()
+            waitFor("queue is in user-controlled interval") {
+                PronunciationVoiceCache.state.value.phase == VoicePhase.WAIT
+            }
+            compose.onNodeWithTag("cache_speed").performClick()
+            compose.onNodeWithText("200 ms").performClick()
+            compose.onNodeWithTag("apply_cache_gap").performClick()
+            waitFor("change shortens current wait without restarting the service") {
+                !PronunciationVoiceCache.state.value.running && fixture.requests.size == 2
+            }
+            assertEquals(200L, ctx.getSharedPreferences("google_voice_cache", 0).getLong("interval_ms", -1))
+        } finally {
+            VoiceCachePacing.save(ctx, original)
+        }
     }
 
     @Test fun retryUsesSavedClipsAndNotificationReportsComplete() {

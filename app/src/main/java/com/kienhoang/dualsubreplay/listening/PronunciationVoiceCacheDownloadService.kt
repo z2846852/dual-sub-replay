@@ -10,6 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
@@ -21,6 +25,53 @@ internal class PronunciationVoiceCacheDownloadService : Service() {
     private var task: Job? = null
     private var observer: Job? = null
     private var finished = false
+    private var wake: PowerManager.WakeLock? = null
+    private var wakeSince = 0L
+    private var lastPulse = 0L
+    private val pacing by lazy { VoiceCachePacing.get(this) }
+    private val power by lazy { getSystemService(PowerManager::class.java) }
+
+    private fun releaseWake() {
+        wake?.let { if (it.isHeld) it.release() }
+        wake = null
+    }
+
+    private fun guardBackground(tick: Long, background: Boolean, stalled: Boolean) {
+        if (!background || stalled) {
+            releaseWake()
+            return
+        }
+        if (wake?.isHeld == true && tick - wakeSince < 240_000L) return
+        releaseWake()
+        wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Replay:VoiceCache").apply {
+            setReferenceCounted(false)
+            acquire(300_000L)
+        }
+        wakeSince = tick
+    }
+
+    private fun systemStatus(): String {
+        val network = getSystemService(ConnectivityManager::class.java)
+        return listOfNotNull(
+            if (network.getNetworkCapabilities(network.activeNetwork)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) "网络未验证" else null,
+            if (power.isDeviceIdleMode) "设备休眠中" else null,
+            if (power.isPowerSaveMode) "省电模式已开" else null,
+            if (network.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)
+                "流量节省已开" else null,
+        ).joinToString(" · ").ifBlank { "未确定原因，可暂停后继续" }
+    }
+
+    private fun pulse() {
+        val tick = SystemClock.elapsedRealtime()
+        if (lastPulse > 0 && tick - lastPulse >= 10_000)
+            PronunciationVoiceCache.missedUpdates((tick - lastPulse) / 1000)
+        lastPulse = tick
+        val s = PronunciationVoiceCache.state.value
+        if (!s.running || finished) return
+        guardBackground(tick, VoiceVisibility.background.value, s.run.stalled(tick, s.phase, pacing.interval.value))
+        notify(s, running = true)
+    }
     private var stopMessage = "已暂停，保留已缓存语音"
     private val manager get() = getSystemService(NotificationManager::class.java)
 
@@ -52,9 +103,24 @@ internal class PronunciationVoiceCacheDownloadService : Service() {
             end(stopMessage, showResult = false)
             return START_NOT_STICKY
         }
+        VoiceCachePacing.inFlight(this, true)
+        lastPulse = 0L
         observer = scope.launch {
+            launch {
+                VoiceVisibility.background.collect { hidden ->
+                    if (hidden) PronunciationVoiceCache.backgrounded()
+                    pulse()
+                }
+            }
+            // A heartbeat even when no new MP3 has arrived. Coalesce rapid phase changes.
+            launch {
+                while (isActive) {
+                    delay(2_000)
+                    pulse()
+                }
+            }
             PronunciationVoiceCache.state.collect { s ->
-                if (s.running && !finished) notify(s, running = true)
+                if (s.running && !finished && SystemClock.elapsedRealtime() - lastPulse >= 700) pulse()
             }
         }
         task = scope.launch {
@@ -77,15 +143,15 @@ internal class PronunciationVoiceCacheDownloadService : Service() {
             PendingIntent.getActivity(this, 36112, it,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
-        val text = if (running && s.scanning) "正在检查本机缓存…"
-            else if (running) "已缓存 ${s.done}/${s.all.size}" +
-                if (s.failed > 0) " · 失败 ${s.failed}" else ""
-            else "${s.done}/${s.all.size} · ${s.message}"
+        val tick = SystemClock.elapsedRealtime()
+        val interval = pacing.interval.value
+        val text = s.noticeText(running, VoiceVisibility.background.value, interval, System.currentTimeMillis(), tick)
+        val diagnosis = if (running && s.run.stalled(tick, s.phase, interval)) "\n" + systemStatus() else ""
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(if (running) android.R.drawable.stat_sys_download else android.R.drawable.stat_sys_download_done)
-            .setContentTitle(if (running) "Replay · Google 语音缓存" else "Replay · 语音缓存结果")
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentTitle(text.title)
+            .setContentText(text.line)
+            .setStyle(Notification.BigTextStyle().bigText(text.detail + diagnosis))
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
             .setOngoing(running)
@@ -113,6 +179,8 @@ internal class PronunciationVoiceCacheDownloadService : Service() {
         if (finished) return
         finished = true
         observer?.cancel()
+        releaseWake()
+        VoiceCachePacing.inFlight(this, false)
         PronunciationVoiceCache.finishDownload(message)
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (showResult) notify(PronunciationVoiceCache.state.value, running = false)
@@ -127,8 +195,10 @@ internal class PronunciationVoiceCacheDownloadService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWake()
         if (!finished && PronunciationVoiceCache.state.value.running) {
             finished = true
+            VoiceCachePacing.inFlight(this, false)
             PronunciationVoiceCache.finishDownload("后台缓存已停止，已下载语音保留")
         }
         scope.cancel()

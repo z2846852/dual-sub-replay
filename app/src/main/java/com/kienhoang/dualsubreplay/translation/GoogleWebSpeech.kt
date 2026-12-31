@@ -1,6 +1,10 @@
 package com.kienhoang.dualsubreplay.translation
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -103,7 +107,40 @@ private sealed interface SpeechReply {
         val bytes: ByteArray,
     ) : SpeechReply
 
-    data class Failure(val reason: String, val unavailable: Boolean) : SpeechReply
+    data class Failure(
+        val reason: String,
+        val unavailable: Boolean,
+        val code: Int? = null,
+        val retryAfter: String? = null,
+    ) : SpeechReply
+}
+
+internal fun speechRetryAfterMs(header: String?, nowMs: Long): Long? {
+    val value = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (value.all { it in '0'..'9' }) {
+        val seconds = value.toLongOrNull() ?: return null
+        return seconds.takeIf { it in 1..((Long.MAX_VALUE - nowMs) / 1000L) }?.times(1000L)
+    }
+    val date = runCatching {
+        ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+    }.getOrNull() ?: return null
+    return date.takeIf { it > nowMs }?.minus(nowMs)
+}
+
+internal data class SpeechCooldown(
+    val reason: String,
+    val untilMs: Long,
+    val limited: Boolean = false,
+    val serverDelay: Boolean = false,
+) {
+    fun remainingSeconds(nowMs: Long): Long = (untilMs - nowMs).coerceAtLeast(0L).let {
+        it / 1000L + if (it % 1000L == 0L) 0 else 1
+    }
+
+    fun explanation(): String = when {
+        limited -> "HTTP 429 · Google 限流，建议调长间隔"
+        else -> reason
+    } + if (serverDelay) " · 按服务端要求等待" else " · 本机保护暂停"
 }
 
 /**
@@ -114,8 +151,8 @@ internal class GoogleSpeechHealth(
     private val restMs: Long = GOOGLE_RECHECK_INTERVAL_MS,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    @Volatile private var downSince: Long? = null
-    @Volatile private var lastFailure: String = ""
+    private val pause = MutableStateFlow<SpeechCooldown?>(null)
+    val cooldown = pause.asStateFlow()
 
     @Volatile var preferred = 0
         private set
@@ -129,17 +166,28 @@ internal class GoogleSpeechHealth(
         preferred = rememberedAddress(memory, GoogleSpeechEndpoint.entries)
     }
 
-    fun isResting(): Boolean = downSince?.let { now() - it < restMs } == true
+    fun activePause(): SpeechCooldown? = pause.value?.takeIf { it.untilMs > now() }
+    fun isResting(): Boolean = activePause() != null
 
-    fun markDown(reason: String = "") {
-        lastFailure = reason
-        downSince = now()
+    @Synchronized fun markDown(reason: String = "", code: Int? = null, retryAfter: String? = null) {
+        val start = now()
+        val delay = speechRetryAfterMs(retryAfter, start)
+        val previous = activePause()
+        // An older request can finish after a 429. It must not cancel the newer pause.
+        if (previous != null && (previous.limited || previous.serverDelay) && code != 429 && delay == null) return
+        pause.value = SpeechCooldown(
+            if (previous?.limited == true && code != 429) previous.reason else reason,
+            maxOf(start + (delay ?: restMs), previous?.untilMs ?: 0L),
+            limited = code == 429 || previous?.limited == true,
+            serverDelay = delay != null || previous?.serverDelay == true,
+        )
     }
 
-    fun cooldownReason(): String = lastFailure
+    fun cooldownReason(): String = pause.value?.reason.orEmpty()
 
-    fun markUp(endpoint: Int) {
-        downSince = null
+    @Synchronized fun markUp(endpoint: Int) {
+        val previous = activePause()
+        if (previous == null || (!previous.limited && !previous.serverDelay)) pause.value = null
         if (endpoint == preferred) return
         preferred = endpoint
         memory?.write(GoogleSpeechEndpoint.entries[endpoint].name)
@@ -181,11 +229,12 @@ class GoogleWebSpeech internal constructor(
         fun fail(reason: String): Boolean { onFailureReason(reason); return false }
         val googleLanguage = googleSpeechLanguage(language) ?: return fail("Google 不支持此语音语言")
         if (text.isBlank() || text.trim().length > MAX_GOOGLE_SPEECH_CHARS) return fail("语音片段为空或超过长度限制")
-        if (health.isResting()) return fail("Google 语音暂时冷却" + health.cooldownReason().takeIf { it.isNotBlank() }?.let { "；上次：" + it }.orEmpty())
+
         val endpoints = GoogleSpeechEndpoint.entries
         var answered = false
         val failures = mutableListOf<String>()
         for (index in googleClientOrder(health.preferred, endpoints.size)) {
+            health.activePause()?.let { return fail(it.explanation()) }
             val request =
                 Request
                     .Builder()
@@ -202,9 +251,9 @@ class GoogleWebSpeech internal constructor(
                     failures.add(reply.reason)
                     answered = answered || !reply.unavailable
                     // Respect explicit service throttling. Do not retry the same audio across hosts.
-                    if (reply.reason == "HTTP 429：请求过于频繁") {
-                        health.markDown(reply.reason)
-                        return fail(reply.reason)
+                    if (reply.code == 429 || (reply.code == 503 && reply.retryAfter != null)) {
+                        health.markDown(reply.reason, reply.code, reply.retryAfter)
+                        return fail(health.activePause()?.explanation() ?: reply.reason)
                     }
                 }
             }
@@ -242,6 +291,7 @@ class GoogleWebSpeech internal constructor(
     private fun readSpeechReply(response: Response): SpeechReply {
         if (!response.isSuccessful) return SpeechReply.Failure(
             googleSpeechHttpReason(response.code), isBlockedGoogleStatus(response.code) || response.code >= 500,
+            response.code, response.header("Retry-After"),
         )
         val stream = response.body?.byteStream() ?: return SpeechReply.Failure("Google 回传空音频", false)
         val bytes = try { readBytesWithLimit(stream) }

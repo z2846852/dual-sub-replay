@@ -6,7 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import com.kienhoang.dualsubreplay.translation.GoogleSpeechHealth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
@@ -54,7 +54,7 @@ internal object ListeningVoicePrefetch {
                     warning = "部分长句超过单次 Google 语音请求长度"
                     continue
                 }
-                val result = voice.cachedOrDownload(line)
+                val result = VoiceCachePacing.get(app).next { voice.cachedOrDownload(line) }
                 if (!isActive) return@launch
                 if (result != null) {
                     complete++
@@ -63,10 +63,11 @@ internal object ListeningVoicePrefetch {
                     failures++
                     consecutiveFailures++
                     warning = "语音接口暂不可用，未缓存的句子将在下次同步重试"
-                    if (consecutiveFailures >= 2) break
+                    val pause = GoogleSpeechHealth.Shared.activePause()
+                    if (pause != null) warning = pause.explanation()
+                    if (pause != null || consecutiveFailures >= 2) break
                 }
                 _state.value = Progress(complete, texts.size, failures, running = true)
-                delay(2_000L)
             }
             _state.value = Progress(complete, texts.size, failures, running = false, warning = warning)
         }

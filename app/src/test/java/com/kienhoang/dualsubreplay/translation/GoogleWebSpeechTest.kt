@@ -82,7 +82,7 @@ class GoogleWebSpeechTest {
         health: GoogleSpeechHealth = GoogleSpeechHealth(),
         asked: MutableList<String> = mutableListOf(),
         reply: (host: String) -> Pair<Int, ByteArray>,
-    ) = GoogleWebSpeech(fakeGoogle(asked, reply), health)
+    ) = GoogleWebSpeech(fakeGoogle(asked, reply = reply), health)
 
     @Test fun recordsGooglesMp3AndRejectsAnythingElse() =
         runBlocking {
@@ -177,9 +177,40 @@ class GoogleWebSpeechTest {
             assertTrue(speech.record("你好", "zh", file))
         }
 
+    @Test fun retryAfterIsHonouredEvenIfAnEarlierRequestSucceedsLate() = runBlocking {
+        var clock = 1_000L
+        val health = GoogleSpeechHealth(now = { clock })
+        val file = File.createTempFile("speech", ".mp3").apply { deleteOnExit() }
+        val asked = mutableListOf<String>()
+        val speech = GoogleWebSpeech(fakeGoogle(asked, "300") { 429 to ByteArray(0) }, health)
+        var reason = ""
+        assertFalse(speech.recordWithReason("hello", "en", file) { reason = it })
+        assertTrue(reason.contains("429") && reason.contains("调长"))
+        health.markUp(0)
+        clock += 299_001
+        assertEquals(1L, health.activePause()?.remainingSeconds(clock))
+        assertFalse(speech.record("world", "en", file))
+        assertEquals(1, asked.size)
+        clock = 301_000
+        assertFalse(health.isResting())
+    }
+
+    @Test fun retryDatesMalformedHeadersAndOtherFailures() {
+        assertEquals(60_000L, speechRetryAfterMs("Thu, 01 Jan 1970 00:01:00 GMT", 0))
+        listOf("-1", "invalid", "99999999999999999999", "0").forEach {
+            assertNull(speechRetryAfterMs(it, 0))
+        }
+        val health = GoogleSpeechHealth(now = { 0L })
+        health.markDown(googleSpeechHttpReason(503), 503, "10")
+        assertTrue(health.activePause()!!.serverDelay)
+        assertFalse(health.activePause()!!.limited)
+        assertFalse(health.activePause()!!.explanation().contains("限流"))
+    }
+
     /** Answers every request locally, so tests never reach Google; [UNREACHABLE] fails to connect. */
     private fun fakeGoogle(
         asked: MutableList<String>,
+        retryAfter: String? = null,
         reply: (host: String) -> Pair<Int, ByteArray>,
     ): OkHttpClient =
         OkHttpClient
@@ -196,6 +227,7 @@ class GoogleWebSpeechTest {
                         .protocol(Protocol.HTTP_1_1)
                         .code(code)
                         .message("test")
+                        .apply { if (retryAfter != null) header("Retry-After", retryAfter) }
                         .body(body.toResponseBody("audio/mpeg".toMediaType()))
                         .build()
                 },
