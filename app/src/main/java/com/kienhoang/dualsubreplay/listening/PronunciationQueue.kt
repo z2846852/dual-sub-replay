@@ -76,7 +76,8 @@ internal fun JSONObject.pronunciationOverviewRows(expression: Boolean): List<Pro
             PronunciationPromptKey(expression, entry.wordId()), entry.wordText(), stage,
             result?.numericPronunciationScore()?.takeIf { stage in judgedStages },
             when { entry.completed() -> COMPLETED; entry.deferred() -> DEFERRED; else -> "" },
-            marks = if (expression) attempt?.sentenceMarks(entry.wordText()).orEmpty() else "",
+            marks = if (expression || attempt?.localPhones() != null)
+                attempt?.wordSignals(entry.wordText(), expression)?.display().orEmpty() else "",
             recordedMode = attempt?.reviewModeLabel().orEmpty(),
             cause = attempt?.effectiveCause()?.takeUnless { it == ReadingCause.CLEAR }?.label.orEmpty(),
             hasRecording = attempts.isNotEmpty(), retest = attempt?.optBoolean("retest") == true,

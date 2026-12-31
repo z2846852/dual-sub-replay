@@ -8,6 +8,18 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoiceCachePacingTest {
+    @Test fun zeroGapRunsSeriallyWithoutAnExtraTimer() = runTest {
+        val timer = VoiceCachePacer(0) { testScheduler.currentTime }
+        val starts = mutableListOf<Long>()
+        repeat(3) { launch { timer.next {
+            starts.add(testScheduler.currentTime)
+            kotlinx.coroutines.delay(100)
+        } } }
+        advanceUntilIdle()
+        assertEquals(listOf(0L, 100L, 200L), starts)
+        assertEquals("0 ms", voiceGapLabel(0))
+    }
+
     @Test fun shorteningAndExtendingLiveDelayBothUseLastCompletion() = runTest {
         val timer = VoiceCachePacer(2_000) { testScheduler.currentTime }
         val requests = mutableListOf<Long>()

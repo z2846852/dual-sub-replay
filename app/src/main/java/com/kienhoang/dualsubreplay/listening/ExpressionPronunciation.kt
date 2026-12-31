@@ -339,7 +339,8 @@ internal fun ExpressionPronunciationScreen(
                 if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
                 withContext(Dispatchers.IO) {
                     currentCoroutineContext().ensureActive()
-                    store.addAttempt(id, "", hadReference, wav, false, listenFirst, recent)
+                    val savedId = store.addAttempt(id, "", hadReference, wav, false, listenFirst, recent)
+                    LocalPhoneModel.analyze(context, store, savedId)
                 }
                 message = (if (willReplace) "已替换待上传录音 E" else "已保存 E") + prompt.wordId() +
                     if (hadReference) " · 跟读" else " · 朗读"
@@ -349,12 +350,13 @@ internal fun ExpressionPronunciationScreen(
             finally { recording = false; stopToken = null; recordJob = null }
             if (saved && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 if (session != null) {
-                    if (session.advanceAfterSave) {
+                    if (voiceState?.advanceAfterSave ?: session.advanceAfterSave) {
                         val next = session.next
                         if (next != null) openSessionItem(next) else message += " · 本组已练到末题"
                     }
                     return@launch
                 }
+                if (voiceState?.advanceAfterSave == false) return@launch
                 val index = prompts.indexOfFirst { it.wordId() == id }
                 val next = prompts.getOrNull(index + 1)
                 if (next != null && index >= 0) {
@@ -397,7 +399,7 @@ internal fun ExpressionPronunciationScreen(
                 } else {
                     val latest = current.latest()
                     val result = latest?.optJSONObject("result")
-                    val marks = latest?.sentenceMarks(current.wordText()).orEmpty()
+                    val marks = latest?.wordSignals(current.wordText())?.display().orEmpty()
                     val index = prompts.indexOfFirst { it.wordId() == current.wordId() }
                     Surface(Modifier.fillMaxSize().testTag("pronunciation_focus"), color = MaterialTheme.colorScheme.background) {
                             ExpressionCaptureLayout(Modifier.fillMaxSize().padding(vertical = 10.dp), promptKey = current.wordId(), details = {
@@ -416,7 +418,8 @@ internal fun ExpressionPronunciationScreen(
                                     }
                                 }
                                 Text(markedSentence(current.wordText(), marks), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("pronunciation_focus_prompt"))
-                                if (marks.isNotEmpty()) SentenceLegend()
+                                if (marks.isNotEmpty()) SentenceLegend(marks)
+                                PhoneReview(store, current.wordText(), latest, voiceState, !recording && !busy)
                                 ReadingHint(current.wordText(), listenFirst, playedHere)
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     TextButton(enabled = !busy && !recording, onClick = {
@@ -517,8 +520,9 @@ internal fun ExpressionPronunciationScreen(
                             }) { Text("删除") }
                         }
                         AttemptReviewControls(store, attempt, !busy && !recording)
-                        val historyMarks = attempt.sentenceMarks(current.wordText())
+                        val historyMarks = attempt.wordSignals(current.wordText()).display()
                         if (historyMarks.isNotEmpty()) Text(markedSentence(current.wordText(), historyMarks))
+                        PhoneReview(store, current.wordText(), attempt, voiceState, !recording && !busy)
                         ExpressionResult(attempt.optJSONObject("result"))
                         HorizontalDivider()
                     }

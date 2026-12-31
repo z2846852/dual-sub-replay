@@ -26,8 +26,8 @@ internal fun VoiceGapControl(gap: Long, save: (Long) -> Unit) {
         title = { Text("Google 语音缓存速度") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("每条处理完成后再等这段时间。单词、短句和听力共用，调整后立即生效并记住。")
-                listOf(200L, 500L, 1000L, 2000L, 5000L, 10000L).chunked(3).forEach { row ->
+                Text("0 ms 表示上一条完成就开始下一条。仍逐条下载，遇到服务端限流会暂停。词句和听力共用，立即生效。")
+                listOf(0L, 100L, 200L, 500L, 1000L, 2000L, 5000L, 10000L, 30000L).chunked(3).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         row.forEach { ms ->
                             FilterChip(selected = value == ms, onClick = { input = ms.toString() },
@@ -37,7 +37,7 @@ internal fun VoiceGapControl(gap: Long, save: (Long) -> Unit) {
                 }
                 OutlinedTextField(
                     value = input, onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) input = it },
-                    label = { Text("自定义间隔（200–60000 毫秒）") },
+                    label = { Text("自定义间隔（0–60000 毫秒）") },
                     singleLine = true, isError = value == null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.testTag("cache_gap_ms"),

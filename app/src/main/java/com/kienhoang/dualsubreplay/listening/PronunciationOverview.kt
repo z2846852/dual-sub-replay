@@ -248,6 +248,7 @@ internal fun PronunciationOverviewDialog(
                             }
                         }
                         PracticeVoiceCacheBar(compact = true, refreshKey = all.size)
+                        PhoneReview(null, "", null, state, !blocked)
                         if (state.modeFilter.isNotEmpty() || state.causeFilter.isNotEmpty()) {
                             TextButton(onClick = { state.modeFilter = ""; state.causeFilter = ""; toTop() }) {
                                 Text(listOf(state.modeFilter, state.causeFilter, "清除 ×").filter { it.isNotEmpty() }.joinToString(" · "))

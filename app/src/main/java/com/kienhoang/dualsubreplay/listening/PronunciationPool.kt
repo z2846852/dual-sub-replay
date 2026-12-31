@@ -580,7 +580,8 @@ private fun PronunciationPoolScreen(
                 if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@launch
                 withContext(Dispatchers.IO) {
                     currentCoroutineContext().ensureActive()
-                    store.addAttempt(id, note, hadReference, wav, isRetest, planned, recent)
+                    val savedId = store.addAttempt(id, note, hadReference, wav, isRetest, planned, recent)
+                    LocalPhoneModel.analyze(context, store, savedId)
                 }
                 message = "已保存 #" + id + if (isRetest) " 复测" else ""
                 saved = true
@@ -589,14 +590,14 @@ private fun PronunciationPoolScreen(
             finally { recording = false; captureStop = null }
             if (saved && !isRetest && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 if (session != null) {
-                    if (session.advanceAfterSave) {
+                    if (voiceState?.advanceAfterSave ?: session.advanceAfterSave) {
                         val next = session.next
                         if (next != null) openSessionItem(next) else message += " · 本组已练到末题"
                     }
                 } else if (independentRound && grid.lastOrNull()?.wordId() == id) {
                     switchTab(PronunciationTab.SUMMARY)
                     message = "已到本组末尾 · 录音保存在本机，上传后可同步分析"
-                } else moveForward(wrap = false)
+                } else if (voiceState?.advanceAfterSave != false) moveForward(wrap = false)
             }
         }
         return stop
@@ -808,6 +809,7 @@ private fun PronunciationPoolScreen(
                                 }
                                 Text(word.wordText(), style = MaterialTheme.typography.headlineMedium, modifier = Modifier.testTag("pronunciation_focus_prompt"))
                                 ReadingHint(word.wordText(), listenFirst && !independentRound, playedHere)
+                                if (!hideHints) PhoneReview(store, word.wordText(), attempt, voiceState, ready)
                                 if (!hideHints) ReadingComparisonLine(word, attempt?.optBoolean("retest") == true)
                                 if (attempt != null && !hideHints) AttemptReviewControls(store, attempt, ready)
                                 if (!hideHints) {
@@ -1030,6 +1032,7 @@ private fun PronunciationPoolScreen(
                             if (attempt.optBoolean("reference_played")) "听过参考音" else "未听参考音").joinToString(" · "),
                             style = MaterialTheme.typography.labelSmall)
                         AttemptReviewControls(store, attempt, !busy && !recording)
+                        PhoneReview(store, historyWord.wordText(), attempt, voiceState, !busy && !recording)
                         if (attempt.optString("transcript").isNotBlank()) Text("输入法：" + attempt.optString("transcript"))
                         if (result != null) {
                             Text(pronunciationFeedback(result))

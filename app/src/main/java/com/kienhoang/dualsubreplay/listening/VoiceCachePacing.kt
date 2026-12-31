@@ -10,7 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val DEFAULT_VOICE_GAP_MS = 500L
-internal val voiceGapRange = 200L..60_000L
+internal val voiceGapRange = 0L..60_000L
 
 internal class VoiceCachePacer(
     initialMs: Long,
@@ -69,4 +69,4 @@ internal object VoiceCachePacing {
 }
 
 internal fun voiceGapLabel(ms: Long): String =
-    if (ms % 1000L == 0L) "${ms / 1000} 秒" else "$ms ms"
+    if (ms == 0L) "0 ms" else if (ms % 1000L == 0L) "${ms / 1000} 秒" else "$ms ms"

@@ -120,3 +120,63 @@ internal fun JSONObject.compareReadingModes(retest: Boolean): ReadingComparison?
     }
     return null
 }
+
+// Older reviews often contain a perfectly intelligible transcript but call out a
+// specific segment. Only flag an explicit nearby cue on an unambiguous occurrence.
+// This is a reading aid, never persisted as an AI verdict or used to change the grade.
+private val soundCue = Regex(
+    """^\s*[的]?\s*(?:中间|首音|起音|元音|辅音|尾音|词尾|重音|开头|结尾|音节|末尾|开口|收尾|末音|弱读|前半|后半|音头|音尾)?\s*(?:更?接?近似?|偏|不清|不够|未听|没听|漏|读成|听成|听似|弱了|过重|过轻|混淆|停开|犹豫|难辨|不稳|不明显|不完整|丢失|脱落|少了|滑向|有点短|太短|太长|需加强)"""
+)
+internal fun evidenceCues(text: String, evidence: String): Set<Int> {
+    val words = text.tokens()
+    val unique = words.groupingBy { it }.eachCount()
+    return readingToken.findAll(evidence).mapNotNull { token ->
+        val word = token.value.lowercase().replace('’', '\'')
+        if (unique[word] != 1) return@mapNotNull null
+        val tail = evidence.drop(token.range.last + 1).take(32)
+        words.indexOf(word).takeIf { soundCue.containsMatchIn(tail) }
+    }.toSet()
+}
+
+internal data class WordSignals(
+    val ai: String, val local: String, val cues: Set<Int>, val explicit: Boolean,
+) {
+    fun label(i: Int): String = when (ai.getOrNull(i)) {
+        '!' -> "AI 建议重练"
+        '?' -> "AI 存疑"
+        '=' -> when {
+            i in cues -> "可辨 · 反馈提及偏差"
+            explicit -> "AI 可辨"
+            else -> "盲听吻合"
+        }
+        else -> "未逐词判断"
+    }
+
+    fun display(): String {
+        if (ai.isEmpty()) return local.map { if (it == '=') 'L' else it }.joinToString("")
+        return ai.mapIndexed { i, a ->
+            when {
+                a != '=' -> a
+                i in cues -> '~'
+                local.getOrNull(i) == '=' -> '*'
+                local.getOrNull(i) in listOf('+', '?') -> 'D'
+                else -> '='
+            }
+        }.joinToString("")
+    }
+}
+
+internal fun JSONObject.wordSignals(target: String, expression: Boolean = true): WordSignals {
+    val review = validReview()
+    val local = localPhones()?.optString("marks").orEmpty().takeIf { marks ->
+        marks.length == readingToken.findAll(target).count() && marks.all { it in "=+?." }
+    }.orEmpty()
+    val ai = if (expression) sentenceMarks(target) else when (review?.optString("status")) {
+        "green", "assisted" -> "="
+        "red", "yellow" -> "!"
+        else -> ""
+    }
+    val explicit = !expression || validReadingMarks(target, review?.optJSONObject("review_detail")?.optString("marks").orEmpty())
+    val cues = if (ai.isBlank() || !expression) emptySet() else evidenceCues(target, review?.optString("evidence").orEmpty())
+    return WordSignals(ai, local, cues, explicit)
+}

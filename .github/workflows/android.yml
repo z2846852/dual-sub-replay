@@ -111,6 +111,7 @@ jobs:
         with:
           ref: ${{ env.TESTED_SHA }}
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -132,13 +133,21 @@ jobs:
         run: |
           set -euo pipefail
           args=()
+          extra=""
+          required=()
+          if [[ "$EVENT" == workflow_dispatch ]] || ! git diff --quiet HEAD^ HEAD -- \
+              '*/LocalPhone*.kt' '*/PhoneAlignment.kt' '*/PhoneReviewUi.kt' tools/zipa_fixture.sh; then
+            bash tools/zipa_fixture.sh
+            extra=",com.kienhoang.dualsubreplay.listening.LocalPhoneDeviceTest"
+            required+=("com.kienhoang.dualsubreplay.listening.LocalPhoneDeviceTest#syntheticSpeechThroughRealZipaAndDraftReplacement")
+          fi
           if [[ "$EVENT" == workflow_run ]]; then
-            args+=('-Pandroid.testInstrumentationRunnerArguments.class=com.kienhoang.dualsubreplay.listening.PronunciationOverviewJourneyUiTest,com.kienhoang.dualsubreplay.listening.PronunciationNavigationQaUiTest,com.kienhoang.dualsubreplay.listening.PronunciationVoiceCacheBackgroundUiTest')
+            args+=('-Pandroid.testInstrumentationRunnerArguments.class=com.kienhoang.dualsubreplay.listening.PronunciationOverviewJourneyUiTest,com.kienhoang.dualsubreplay.listening.PronunciationNavigationQaUiTest,com.kienhoang.dualsubreplay.listening.PronunciationVoiceCacheBackgroundUiTest'"$extra")
           fi
           bash ./gradlew pixel2Api36DebugAndroidTest "${args[@]}" \
             -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect --no-parallel --max-workers=2 --stacktrace
           suite=com.kienhoang.dualsubreplay.listening.PronunciationOverviewJourneyUiTest
-          python3 tools/post_apk_evidence.py junit app/build/outputs/androidTest-results \
+          python3 tools/post_apk_evidence.py junit app/build/outputs/androidTest-results "${required[@]}" \
             "$suite#bothExclusionsAreIndependentAndRepresentTheActualDisplayedItems" \
             "$suite#searchMeaningTrainingAndBackPreserveOriginalResultNotAnotherSetupScreen" \
             "com.kienhoang.dualsubreplay.listening.PronunciationVoiceCacheBackgroundUiTest#startedFromPageSurvivesHomeAndPausesFromNotification" \

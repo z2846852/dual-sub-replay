@@ -127,36 +127,48 @@ internal fun AttemptReviewControls(store: PronunciationStore, attempt: JSONObjec
     if (notes.isNotEmpty()) Text(notes.joinToString(" · "), style = MaterialTheme.typography.labelSmall)
 }
 
+private fun wordInk(mark: Char, light: Boolean) = when (mark) {
+    '*' -> if (light) Color(0xFF006318) else Color(0xFFA6F680)
+    '=', 'L' -> if (light) Color(0xFF006343) else Color(0xFF68E6B0)
+    '~', '+' -> if (light) Color(0xFF356205) else Color(0xFFCDDF72)
+    'D' -> if (light) Color(0xFF006067) else Color(0xFF66E0DB)
+    '!' -> if (light) Color(0xFFA11133) else Color(0xFFFF8E9B)
+    '?' -> if (light) Color(0xFF884400) else Color(0xFFFFCC73)
+    else -> Color.Unspecified
+}
+
 @Composable
 internal fun markedSentence(text: String, marks: String, onLight: Boolean = MaterialTheme.colorScheme.surface.luminance() > .45f) =
     remember(text, marks, onLight) {
         buildAnnotatedString {
             append(text)
-            if (!validReadingMarks(text, marks)) return@buildAnnotatedString
+            if (marks.isEmpty() || readingToken.findAll(text).count() != marks.length) return@buildAnnotatedString
             readingToken.findAll(text).forEachIndexed { i, token ->
                 val mark = marks[i]
-                val color = when (mark) {
-                    '=' -> if (onLight) Color(0xFF006343) else Color(0xFF68E6B0)
-                    '!' -> if (onLight) Color(0xFFA11133) else Color(0xFFFF8E9B)
-                    '?' -> if (onLight) Color(0xFF884400) else Color(0xFFFFCC73)
-                    else -> return@forEachIndexed
-                }
+                if (mark == '.') return@forEachIndexed
+                val color = wordInk(mark, onLight)
+                val accent = mark in "!~?D+"
                 addStyle(SpanStyle(color = color,
-                    fontWeight = if (mark == '=') FontWeight.Medium else FontWeight.Bold,
-                    textDecoration = if (mark == '!') TextDecoration.Underline else null),
+                    background = if (accent) color.copy(alpha = .10f) else Color.Unspecified,
+                    fontWeight = if (accent || mark == '*') FontWeight.Bold else FontWeight.Medium,
+                    textDecoration = if (accent) TextDecoration.Underline else null),
                     token.range.first, token.range.last + 1)
             }
         }
     }
 
 @Composable
-internal fun SentenceLegend() {
+internal fun SentenceLegend(marks: String) {
     val light = MaterialTheme.colorScheme.surface.luminance() > .45f
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("● 可辨", color = if (light) Color(0xFF006343) else Color(0xFF68E6B0), style = MaterialTheme.typography.labelSmall)
-        Text("● 需重练", color = if (light) Color(0xFFA11133) else Color(0xFFFF8E9B), style = MaterialTheme.typography.labelSmall)
-        Text("● 存疑", color = if (light) Color(0xFF884400) else Color(0xFFFFCC73), style = MaterialTheme.typography.labelSmall)
-    }
+    Text(buildAnnotatedString {
+        for ((code, label) in listOf('*' to "两边吻合", '=' to "盲听可辨", 'L' to "本机吻合",
+            '~' to "可辨待练", '+' to "本机接近", 'D' to "本机有差异", '!' to "需重练", '?' to "存疑")) {
+            if (code !in marks) continue
+            val start = length
+            append("● $label   ")
+            addStyle(SpanStyle(color = wordInk(code, light)), start, length)
+        }
+    }, style = MaterialTheme.typography.labelSmall)
 }
 
 @Composable

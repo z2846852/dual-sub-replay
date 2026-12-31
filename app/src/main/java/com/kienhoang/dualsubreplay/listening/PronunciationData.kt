@@ -340,7 +340,7 @@ internal class PronunciationStore private constructor(
         return additions.size
     }
 
-    @Synchronized fun addAttempt(id: Int, transcript: String, referencePlayed: Boolean, wav: ByteArray, retest: Boolean, plannedShadow: Boolean? = null, recentReference: Boolean = referencePlayed) {
+    @Synchronized fun addAttempt(id: Int, transcript: String, referencePlayed: Boolean, wav: ByteArray, retest: Boolean, plannedShadow: Boolean? = null, recentReference: Boolean = referencePlayed): String {
         require(validPronunciationWav(wav, recordSeconds)) { "没有有效录音" }
         val word = state.words().firstOrNull { it.wordId() == id } ?: error("词条不存在")
         require(word.completed() == retest) { "此词状态已变化，请重新选择" }
@@ -398,6 +398,17 @@ internal class PronunciationStore private constructor(
         }
         // State is already durable; a failed re-record cannot delete the previous draft.
         replaced.forEach { oldId -> runCatching { AtomicFile(audioFile(oldId)).delete() } }
+        return attemptId
+    }
+
+    // Local-only sidecar, deliberately excluded from manifests, transcripts and scores.
+    // A slow decoder cannot attach an old take to a replacement or resurrect a deletion.
+    @Synchronized fun saveLocalPhones(id: String, hash: String, report: JSONObject) = changeIf { root ->
+        val a = root.allAttempts().firstOrNull { (_, attempt) ->
+            attempt.optString("attempt_id") == id && hash.isNotBlank() && attempt.optString("audio_sha256") == hash
+        }?.second ?: return@changeIf false
+        a.put("local_phones", JSONObject(report.toString()).put("hash", hash))
+        true
     }
 
     // User labels live alongside immutable evidence. Pulling a grade never clears them.
